@@ -1,0 +1,12 @@
+{
+  "name": "ent-harness",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev:renderer": "pnpm --filter @ent/renderer dev",
+    "build:renderer": "pnpm --filter @ent/renderer build",
+    "typecheck:renderer": "pnpm --filter @ent/renderer typecheck",
+    "dev:desktop": "pnpm --filter @ent/desktop dev"
+  },
+  "packageManager": "pnpm@11.5.2"
+}

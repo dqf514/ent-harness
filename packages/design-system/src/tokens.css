@@ -1,0 +1,165 @@
+/*
+ * Ent Design tokens — 单一来源。
+ * 亮/暗由根节点 data-theme 控制；密度由 data-density 控制。
+ */
+:root {
+  color-scheme: light;
+
+  /* Typography */
+  --font-sans: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 26px;
+
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.65;
+
+  /* Spacing — 4px grid */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Radius */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 999px;
+
+  /* Surface — light */
+  --bg-canvas: #f4f5f7;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f8f9fb;
+  --bg-muted: #eef0f4;
+  --bg-hover: #f1f3f6;
+  --bg-rail: #101318;
+  --bg-rail-hover: #1b212a;
+  --bg-rail-active: #232c38;
+  --bg-overlay: rgba(10, 12, 16, 0.42);
+
+  /* Text — light */
+  --text-primary: #101828;
+  --text-secondary: #475467;
+  --text-tertiary: #8a94a6;
+  --text-disabled: #b4bcc9;
+  --text-inverse: #ffffff;
+  --text-on-rail: #96a0b0;
+  --text-on-rail-active: #ffffff;
+
+  /* Border — light */
+  --border: #e4e7ec;
+  --border-strong: #d0d5dd;
+  --border-subtle: #eef0f3;
+
+  /* Brand */
+  --accent: #2b5ce6;
+  --accent-hover: #214bd1;
+  --accent-active: #173ca8;
+  --accent-soft: #eaf0ff;
+  --accent-contrast: #ffffff;
+
+  /* Semantic */
+  --success: #12805c;
+  --success-soft: #e7f6ef;
+  --warning: #b54708;
+  --warning-soft: #fef3e6;
+  --danger: #c4320a;
+  --danger-soft: #fdecea;
+  --info: #175cd3;
+  --info-soft: #eaf2ff;
+
+  /* Elevation */
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08), 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-lg: 0 16px 40px rgba(16, 24, 40, 0.14), 0 2px 8px rgba(16, 24, 40, 0.06);
+
+  /* Layout */
+  --rail-w: 56px;
+  --sidebar-w: 204px;
+  --sidebar-w-collapsed: 60px;
+  --topbar-h: 48px;
+  --agent-w: 356px;
+
+  /* Motion */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+
+  /* Controls */
+  --control-h: 32px;
+  --control-h-sm: 28px;
+  --row-h: 36px;
+  --focus-ring: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--accent);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #0d1014;
+  --bg-surface: #15191f;
+  --bg-subtle: #191e25;
+  --bg-muted: #1f252e;
+  --bg-hover: #1c222a;
+  --bg-rail: #0a0d11;
+  --bg-rail-hover: #161b22;
+  --bg-rail-active: #1f2732;
+  --bg-overlay: rgba(0, 0, 0, 0.6);
+
+  --text-primary: #f0f2f5;
+  --text-secondary: #b3bcc9;
+  --text-tertiary: #7c8798;
+  --text-disabled: #566070;
+  --text-inverse: #0d1014;
+  --text-on-rail: #7f8b9c;
+  --text-on-rail-active: #ffffff;
+
+  --border: #262d37;
+  --border-strong: #35404d;
+  --border-subtle: #1d232b;
+
+  --accent: #5b82ff;
+  --accent-hover: #7596ff;
+  --accent-active: #8fa9ff;
+  --accent-soft: rgba(91, 130, 255, 0.14);
+  --accent-contrast: #0d1014;
+
+  --success: #3ccb97;
+  --success-soft: rgba(60, 203, 151, 0.14);
+  --warning: #f5a524;
+  --warning-soft: rgba(245, 165, 36, 0.14);
+  --danger: #f26a5a;
+  --danger-soft: rgba(242, 106, 90, 0.14);
+  --info: #6aa8ff;
+  --info-soft: rgba(106, 168, 255, 0.14);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.55);
+
+  --focus-ring: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--accent);
+}
+
+[data-density="compact"] {
+  --text-base: 12px;
+  --text-md: 13px;
+  --line-height-base: 1.45;
+  --control-h: 28px;
+  --row-h: 30px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 20px;
+}

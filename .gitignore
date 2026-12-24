@@ -1,0 +1,39 @@
+# deps / build
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# local env / data
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+dev.db
+data/
+*.egg-info/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# local temp
+.tmp/
+
+# dsh 运行时生成物（profile 保留在 git 中）
+dsh/patches/
+dsh/workspace/
+dsh/home/sessions/
+dsh/home/storages/
+dsh/home/.anonymous-user-id
+
+# electron
+release/
+out/

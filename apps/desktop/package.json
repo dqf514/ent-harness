@@ -1,0 +1,14 @@
+{
+  "name": "@ent/desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Ent Harness desktop shell (Electron)",
+  "main": "main.cjs",
+  "scripts": {
+    "dev": "electron .",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^35.7.5"
+  }
+}

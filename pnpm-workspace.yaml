@@ -1,0 +1,10 @@
+packages:
+  - "apps/renderer"
+  - "apps/desktop"
+  - "packages/*"
+
+# pnpm 11 默认阻止依赖执行安装脚本；这里显式允许 esbuild / electron / vue-demi 的构建脚本
+allowBuilds:
+  electron: true
+  esbuild: true
+  vue-demi: true

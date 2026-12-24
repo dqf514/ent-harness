@@ -1,0 +1,14 @@
+# LiveKit 开发/内网配置（生产请替换 keys 并配套 TURN / TLS）
+port: 7880
+bind_addresses:
+  - ""
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+redis:
+  address: redis:6379
+keys:
+  devkey: devsecret-at-least-32-characters-long
+logging:
+  level: info
