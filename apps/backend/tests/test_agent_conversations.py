@@ -53,8 +53,10 @@ async def _wait_done(client, conversation_id, token):
             task = _tasks.get(detail.json()["messages"][-1]["id"])
             if task is None or task.done():
                 return detail.json()
-        await asyncio.sleep(0.025)
-    raise AssertionError("后台会话执行未完成")
+        await asyncio.sleep(0.05)
+    from app.modules.agent.conversation_service import _tasks
+
+    raise AssertionError(f"后台会话执行未完成：status={detail.json()['messages'][-1]['status']}, task={_tasks.get(detail.json()['messages'][-1]['id'])!r}")
 
 
 async def test_conversation_persists_background_turn_usage_and_feedback(client, monkeypatch):
@@ -215,6 +217,26 @@ async def test_stop_cancels_acp_and_persists_stopped_status(client, monkeypatch)
         detail = await client.get(f"/api/v1/agent/conversations/{conversation_id}", headers=_h(token))
         if detail.json()["messages"][-1]["status"] == "stopped":
             break
-        await asyncio.sleep(0.025)
+        await asyncio.sleep(0.05)
     assert detail.json()["messages"][-1]["status"] == "stopped"
     assert detail.json()["messages"][-1]["error"] == "用户已停止本次工作"
+
+
+async def test_missing_conversation_does_not_leave_assistant_running(client, session_factory):
+    from sqlalchemy import select
+
+    from app.modules.agent.conversation_service import _execute_turn
+    from app.modules.agent.models import AgentMessage
+    from app.modules.iam.models import User
+
+    async with session_factory() as db:
+        user = (await db.execute(select(User).where(User.username == "admin"))).scalar_one()
+        assistant = AgentMessage(conversation_id="missing-conversation", role="assistant", status="running")
+        db.add(assistant)
+        await db.commit()
+        assistant_id = assistant.id
+        await _execute_turn("missing-conversation", "missing-user-message", assistant_id, user.id)
+    async with session_factory() as db:
+        saved = await db.get(AgentMessage, assistant_id)
+        assert saved.status == "failed"
+        assert "记录不可用" in saved.error

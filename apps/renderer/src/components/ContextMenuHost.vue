@@ -155,7 +155,7 @@ onBeforeUnmount(() => {
         <button v-for="child in submenuItems" :key="child.id" class="context-item" :class="{ danger: child.danger }" :disabled="child.disabled" role="menuitem" @click="select(child)"><Icon :name="child.icon || 'square'" :size="15" /><span class="context-label">{{ child.label }}</span><span v-if="child.shortcut" class="context-shortcut">{{ child.shortcut }}</span></button>
       </div>
     </Teleport>
-    <div v-if="aboutOpen" class="modal-backdrop" @mousedown.self="aboutOpen = false"><section class="about-card"><button class="icon-btn about-close" @click="aboutOpen = false"><Icon name="x" :size="16" /></button><span class="about-mark">W</span><h2>WorkSpace</h2><p>AI 原生企业工作平台</p><div class="about-version">Windows 客户端 <b>{{ appVersion || '0.6.4' }}</b></div><div class="about-line">Electron · Vue 3 · FastAPI · 智能体</div><div class="about-line">私有化部署 · 企业数据自主掌控</div></section></div>
+    <div v-if="aboutOpen" class="modal-backdrop" @mousedown.self="aboutOpen = false"><section class="about-card"><button class="icon-btn about-close" @click="aboutOpen = false"><Icon name="x" :size="16" /></button><span class="about-mark">W</span><h2>WorkSpace</h2><p>AI 原生企业工作平台</p><div class="about-version">Windows 客户端 <b>{{ appVersion || '0.6.5' }}</b></div><div class="about-line">Electron · Vue 3 · FastAPI · 智能体</div><div class="about-line">私有化部署 · 企业数据自主掌控</div></section></div>
   </Teleport>
 </template>
 

@@ -7,7 +7,8 @@ from app.core.actor import Actor
 from app.core.attachments import Attachment
 from app.core.errors import AppError, Forbidden
 from app.core.utils import utcnow
-from app.modules.crm.models import Customer, FollowUp, Opportunity, Task
+from app.modules.crm.models import Customer, CustomerContact, FollowUp, Opportunity, Task
+from app.modules.crm.contact_service import apply_legacy_contact, contact_count, list_contacts, sync_customer_primary
 from app.modules.crm.schemas import (
     CustomerCreate,
     CustomerUpdate,
@@ -48,9 +49,10 @@ def _ensure_view(actor: Actor, customer: Customer | None) -> Customer:
     return customer
 
 
-def _customer_out(c: Customer) -> dict:
+def _customer_out(c: Customer, contacts: int = 0) -> dict:
     return {
         "id": c.id,
+        "contact_count": contacts,
         "name": c.name,
         "industry": c.industry,
         "contact_name": c.contact_name,
@@ -87,6 +89,15 @@ async def list_customers(
                 Customer.name.ilike(like),
                 Customer.contact_name.ilike(like),
                 Customer.contact_phone.ilike(like),
+                Customer.contact_email.ilike(like),
+                select(CustomerContact.id).where(
+                    CustomerContact.customer_id == Customer.id,
+                    or_(
+                        CustomerContact.name.ilike(like),
+                        CustomerContact.phone.ilike(like),
+                        CustomerContact.email.ilike(like),
+                    ),
+                ).exists(),
             )
         )
     if status:
@@ -100,27 +111,31 @@ async def list_customers(
     rows = (
         await db.execute(stmt.order_by(Customer.updated_at.desc(), Customer.created_at.desc()).limit(limit).offset(offset))
     ).scalars().all()
-    return {"items": [_customer_out(c) for c in rows], "total": int(total), "limit": limit, "offset": offset}
+    items = []
+    for customer in rows:
+        items.append(_customer_out(customer, await contact_count(db, customer.id)))
+    return {"items": items, "total": int(total), "limit": limit, "offset": offset}
 
 
 async def create_customer(db: AsyncSession, actor: Actor, payload: CustomerCreate) -> dict:
     _require_edit(actor)
+    data = payload.model_dump()
+    legacy = {key: data.pop(key) for key in ("contact_name", "contact_phone", "contact_email")}
     customer = Customer(
-        name=payload.name.strip(),
-        industry=payload.industry,
-        contact_name=payload.contact_name,
-        contact_phone=payload.contact_phone,
-        contact_email=payload.contact_email,
-        status=payload.status if payload.status in ("lead", "active", "inactive") else "lead",
+        name=data["name"].strip(),
+        industry=data["industry"],
+        status=data["status"] if data["status"] in ("lead", "active", "inactive") else "lead",
         owner_id=actor.user_id,
-        is_private=payload.is_private,
-        tags=payload.tags,
-        notes=payload.notes,
+        is_private=data["is_private"],
+        tags=data["tags"],
+        notes=data["notes"],
     )
     db.add(customer)
+    await db.flush()
+    await apply_legacy_contact(db, actor, customer, legacy, create=True)
     await db.commit()
     await db.refresh(customer)
-    return _customer_out(customer)
+    return _customer_out(customer, await contact_count(db, customer.id))
 
 
 async def get_customer(db: AsyncSession, actor: Actor, customer_id: str) -> dict:
@@ -140,10 +155,13 @@ async def get_customer(db: AsyncSession, actor: Actor, customer_id: str) -> dict
         await db.execute(select(Task).where(Task.customer_id == customer_id).order_by(Task.created_at.desc()))
     ).scalars().all()
     return {
-        "customer": _customer_out(customer),
+        "customer": _customer_out(customer, await contact_count(db, customer.id)),
+        "contacts": (await list_contacts(db, actor, customer_id))["items"],
         "followups": [
             {
                 "id": f.id,
+                "contact_id": f.contact_id,
+                "contact_name_snapshot": f.contact_name_snapshot,
                 "content": f.content,
                 "next_step": f.next_step,
                 "author_id": f.author_id,
@@ -165,6 +183,7 @@ async def update_customer(
         if not actor.can("crm.customer", "owner"):
             raise AppError("forbidden", "只有负责人可以修改该客户", 403)
     data = payload.model_dump(exclude_unset=True)
+    legacy = {key: data.pop(key) for key in ("contact_name", "contact_phone", "contact_email") if key in data}
     if data.get("status") not in (None, "lead", "active", "inactive"):
         raise AppError("validation_error", "客户状态无效", 422)
     if data.get("name") is not None and not data["name"].strip():
@@ -173,12 +192,14 @@ async def update_customer(
     for field, value in data.items():
         setattr(customer, field, value.strip() if field == "name" and isinstance(value, str) else value)
     customer.updated_at = utcnow()
+    await apply_legacy_contact(db, actor, customer, legacy)
+    changed_fields = sorted([*data, *legacy])
     from app.modules.platform.audit import record_audit
 
-    await record_audit(db, actor, "crm.customer.update", "crm_customer", customer.id, customer.name, before=before, after={"name": customer.name, "status": customer.status, "is_private": customer.is_private, "changed_fields": sorted(data)})
+    await record_audit(db, actor, "crm.customer.update", "crm_customer", customer.id, customer.name, before=before, after={"name": customer.name, "status": customer.status, "is_private": customer.is_private, "changed_fields": changed_fields})
     await db.commit()
     await db.refresh(customer)
-    return _customer_out(customer)
+    return _customer_out(customer, await contact_count(db, customer.id))
 
 
 async def delete_customer(db: AsyncSession, actor: Actor, customer_id: str) -> dict:
@@ -207,16 +228,31 @@ async def delete_customer(db: AsyncSession, actor: Actor, customer_id: str) -> d
     from app.modules.platform.audit import record_audit
 
     await record_audit(db, actor, "crm.customer.delete", "crm_customer", customer.id, customer.name, before={"status": customer.status, "is_private": customer.is_private})
+    contacts = (await db.execute(select(CustomerContact).where(CustomerContact.customer_id == customer.id))).scalars().all()
+    for contact in contacts:
+        await db.delete(contact)
     await db.delete(customer)
     await db.commit()
     return {"deleted": True}
 
 
+async def _followup_contact(db: AsyncSession, customer_id: str, contact_id: str | None) -> CustomerContact | None:
+    if not contact_id:
+        return None
+    contact = await db.get(CustomerContact, contact_id)
+    if contact is None or contact.customer_id != customer_id or not contact.is_active:
+        raise AppError("invalid_contact", "只能选择当前客户的启用联系人", 422)
+    return contact
+
+
 async def add_followup(db: AsyncSession, actor: Actor, customer_id: str, payload: FollowUpCreate) -> dict:
     _require_edit(actor)
     _ensure_view(actor, await db.get(Customer, customer_id))
+    contact = await _followup_contact(db, customer_id, payload.contact_id)
     followup = FollowUp(
         customer_id=customer_id,
+        contact_id=contact.id if contact else None,
+        contact_name_snapshot=contact.name if contact else "",
         content=payload.content.strip(),
         next_step=payload.next_step,
         author_id=actor.user_id,
@@ -227,6 +263,8 @@ async def add_followup(db: AsyncSession, actor: Actor, customer_id: str, payload
     return {
         "id": followup.id,
         "customer_id": followup.customer_id,
+        "contact_id": followup.contact_id,
+        "contact_name_snapshot": followup.contact_name_snapshot,
         "content": followup.content,
         "next_step": followup.next_step,
         "author_id": followup.author_id,
@@ -244,12 +282,17 @@ async def update_followup(db: AsyncSession, actor: Actor, followup_id: str, payl
         raise AppError("forbidden", "只有跟进作者或客户管理者可以修改", 403)
     followup.content = payload.content.strip()
     followup.next_step = payload.next_step
+    changes = payload.model_dump(exclude_unset=True)
+    if "contact_id" in changes:
+        contact = await _followup_contact(db, followup.customer_id, payload.contact_id)
+        followup.contact_id = contact.id if contact else None
+        followup.contact_name_snapshot = contact.name if contact else ""
     from app.modules.platform.audit import record_audit
 
     await record_audit(db, actor, "crm.followup.update", "crm_followup", followup.id, customer.name, after={"customer_id": customer.id, "changed_fields": ["content", "next_step"]})
     await db.commit()
     await db.refresh(followup)
-    return {"id": followup.id, "customer_id": followup.customer_id, "content": followup.content, "next_step": followup.next_step, "author_id": followup.author_id, "created_at": followup.created_at.isoformat() if followup.created_at else None}
+    return {"id": followup.id, "customer_id": followup.customer_id, "contact_id": followup.contact_id, "contact_name_snapshot": followup.contact_name_snapshot, "content": followup.content, "next_step": followup.next_step, "author_id": followup.author_id, "created_at": followup.created_at.isoformat() if followup.created_at else None}
 
 
 async def delete_followup(db: AsyncSession, actor: Actor, followup_id: str) -> dict:

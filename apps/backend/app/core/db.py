@@ -87,6 +87,12 @@ async def init_db() -> None:
             ("ai_models", "supports_vision", "BOOLEAN DEFAULT FALSE"),
             ("agent_conversations", "grants", "JSON DEFAULT '[]'"),
             ("agent_approvals", "conversation_id", "VARCHAR(36)"),
+            ("crm_followups", "contact_id", "VARCHAR(36)"),
+            ("crm_followups", "contact_name_snapshot", "VARCHAR(100) DEFAULT ''"),
+            ("sales_contracts", "contact_id", "VARCHAR(36)"),
+            ("sales_contracts", "contact_name_snapshot", "VARCHAR(100) DEFAULT ''"),
+            ("inv_contracts", "contact_id", "VARCHAR(36)"),
+            ("inv_contracts", "contact_name_snapshot", "VARCHAR(100) DEFAULT ''"),
         ):
             columns = await conn.run_sync(lambda sync_conn: inspect(sync_conn).get_columns(table))
             if column not in {item["name"] for item in columns}:

@@ -12,7 +12,7 @@ from app.core.attachments import Attachment
 from app.core.errors import AppError, Forbidden
 from app.core.time import business_today
 from app.core.utils import utcnow
-from app.modules.crm.models import Customer, Opportunity
+from app.modules.crm.models import Customer, CustomerContact, Opportunity
 from app.modules.finance.models import Account, CashTransaction, Voucher
 from app.modules.finance.schemas import CashTransactionCreate, VoucherCreate, VoucherLineCreate
 from app.modules.finance.service import create_business_voucher, record_business_cash
@@ -80,6 +80,7 @@ async def _contract_totals(db: AsyncSession, contract_id: str) -> dict[str, Deci
 def _contract_out(row: SalesContract, totals: dict[str, Decimal]) -> dict:
     return {
         "id": row.id, "contract_no": row.contract_no, "customer_id": row.customer_id,
+        "contact_id": row.contact_id, "contact_name_snapshot": row.contact_name_snapshot,
         "opportunity_id": row.opportunity_id, "title": row.title, "amount": float(row.amount),
         "currency": row.currency, "status": row.status, "sign_date": row.sign_date,
         "start_date": row.start_date, "end_date": row.end_date, "terms": row.terms,
@@ -148,6 +149,15 @@ async def get_contract(db: AsyncSession, actor: Actor, contract_id: str) -> dict
     }
 
 
+async def _contract_contact(db: AsyncSession, customer_id: str, contact_id: str | None) -> CustomerContact | None:
+    if not contact_id:
+        return None
+    contact = await db.get(CustomerContact, contact_id)
+    if contact is None or contact.customer_id != customer_id or not contact.is_active:
+        raise AppError("invalid_contact", "只能选择当前客户的启用联系人", 422)
+    return contact
+
+
 async def create_contract(db: AsyncSession, actor: Actor, payload: ContractCreate) -> dict:
     _require(actor, "sales.contracts", "edit")
     customer = await _customer(db, actor, payload.customer_id)
@@ -164,8 +174,10 @@ async def create_contract(db: AsyncSession, actor: Actor, payload: ContractCreat
     amount = _money(payload.amount)
     if amount <= 0:
         raise AppError("validation_error", "合同金额必须大于 0", 422)
+    contact = await _contract_contact(db, customer.id, payload.contact_id)
     row = SalesContract(
         contract_no=payload.contract_no.strip(), customer_id=customer.id, opportunity_id=payload.opportunity_id,
+        contact_id=contact.id if contact else None, contact_name_snapshot=contact.name if contact else "",
         title=payload.title.strip(), amount=amount, currency=payload.currency.upper(),
         status="pending" if payload.submit else "draft", sign_date=payload.sign_date,
         start_date=payload.start_date, end_date=payload.end_date, terms=payload.terms,
@@ -200,10 +212,12 @@ async def update_contract(db: AsyncSession, actor: Actor, contract_id: str, payl
             raise AppError("opportunity_mismatch", "商机不存在或不属于该客户", 422)
     if "contract_no" in data and (await db.execute(select(SalesContract).where(SalesContract.contract_no == data["contract_no"], SalesContract.id != contract_id))).scalar_one_or_none():
         raise AppError("contract_exists", "合同编号已存在", 409)
+    contact = await _contract_contact(db, customer.id, values["contact_id"])
     before = {"contract_no": row.contract_no, "customer_id": row.customer_id, "amount": float(row.amount)}
-    for field in ("contract_no", "customer_id", "opportunity_id", "title", "sign_date", "start_date", "end_date", "terms"):
+    for field in ("contract_no", "customer_id", "contact_id", "opportunity_id", "title", "sign_date", "start_date", "end_date", "terms"):
         if field in data:
             setattr(row, field, data[field].strip() if field in ("contract_no", "title") and isinstance(data[field], str) else data[field])
+    row.contact_name_snapshot = contact.name if contact else ""
     if "amount" in data:
         row.amount = _money(data["amount"])
     if "currency" in data:

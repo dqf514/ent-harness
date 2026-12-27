@@ -439,6 +439,16 @@ async def _execute_turn(conversation_id: str, user_message_id: str, assistant_id
             user_message = await db.get(AgentMessage, user_message_id)
             assistant = await db.get(AgentMessage, assistant_id)
             if conversation is None or user_message is None or assistant is None:
+                logger.error(
+                    "AI 会话记录缺失（conversation=%s, user_message=%s, assistant=%s, found=%s/%s/%s）",
+                    conversation_id, user_message_id, assistant_id,
+                    conversation is not None, user_message is not None, assistant is not None,
+                )
+                if assistant is not None:
+                    assistant.status = "failed"
+                    assistant.error = "会话或消息记录不可用，请重新发送"
+                    assistant.content = assistant.error
+                    await db.commit()
                 return
             if not settings.dsh_agent_enabled:
                 raise AcpUnavailable("智能体 未启用，无法执行 AI 研究工作")

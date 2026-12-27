@@ -30,6 +30,7 @@ class CustomerUpdate(BaseModel):
 class FollowUpCreate(BaseModel):
     content: str = Field(min_length=1)
     next_step: str = ""
+    contact_id: str | None = None
 
 
 class OpportunityCreate(BaseModel):

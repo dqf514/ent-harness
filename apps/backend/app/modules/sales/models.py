@@ -21,6 +21,8 @@ class SalesContract(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     contract_no: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
     customer_id: Mapped[str] = mapped_column(ForeignKey("crm_customers.id"), index=True, nullable=False)
+    contact_id: Mapped[str | None] = mapped_column(ForeignKey("crm_customer_contacts.id"), nullable=True)
+    contact_name_snapshot: Mapped[str] = mapped_column(String(100), default="", nullable=False)
     opportunity_id: Mapped[str | None] = mapped_column(ForeignKey("crm_opportunities.id"), nullable=True)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)

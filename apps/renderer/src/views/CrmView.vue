@@ -4,6 +4,7 @@ import { onMounted, ref } from 'vue'
 import { api, ApiError } from '../api/client'
 import AttachmentPanel from '../components/AttachmentPanel.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import ContactManager from '../components/ContactManager.vue'
 import Icon from '../components/Icon.vue'
 import { copyText, type ContextMenuItem } from '../utils/contextMenu'
 import { setOperationStatus } from '../stores/status'
@@ -15,6 +16,7 @@ interface Customer {
   contact_name: string
   contact_phone: string
   contact_email: string
+  contact_count?: number
   status: string
   owner_id: string
   is_private: boolean
@@ -26,6 +28,8 @@ interface Customer {
 
 interface FollowUp {
   id: string
+  contact_id?: string | null
+  contact_name_snapshot?: string
   content: string
   next_step: string
   created_at: string | null
@@ -41,6 +45,7 @@ interface Opportunity {
 
 interface CustomerDetail {
   customer: Customer
+  contacts: Array<{ id: string; name: string; job_title: string; department: string; phone: string; email: string; is_primary: boolean; is_active: boolean; notes: string; in_use: boolean }>
   followups: FollowUp[]
   opportunities: Opportunity[]
   tasks: { id: string; title: string; description?: string; status: string; due_date: string; source?: string }[]
@@ -78,6 +83,7 @@ const detail = ref<CustomerDetail | null>(null)
 const detailLoading = ref(false)
 const followupText = ref('')
 const followupNext = ref('')
+const followupContactId = ref('')
 const opportunityForm = ref({ title: '', amount: 0, expected_close_date: '' })
 
 const showCreate = ref(false), editingCustomerId = ref('')
@@ -92,7 +98,7 @@ const createForm = ref({
   notes: '',
 })
 const activityEditor = ref<'followup' | 'opportunity' | 'task' | null>(null), activityId = ref('')
-const activityForm = ref({ content: '', next_step: '', title: '', amount: 0, stage: 'lead', expected_close_date: '', description: '', due_date: '', status: 'open' })
+const activityForm = ref({ content: '', next_step: '', contact_id: '', title: '', amount: 0, stage: 'lead', expected_close_date: '', description: '', due_date: '', status: 'open' })
 const confirmDelete = ref<{ title: string; message: string; path: string; after: 'customer' | 'activity' } | null>(null), deleting = ref(false)
 const saving = ref(false)
 const toast = ref('')
@@ -177,7 +183,7 @@ function openActivityEditor(kind: 'followup' | 'opportunity' | 'task', item: Fol
   activityEditor.value = kind
   if (kind === 'followup') {
     const row = item as FollowUp
-    activityForm.value = { ...activityForm.value, content: row.content, next_step: row.next_step }
+    activityForm.value = { ...activityForm.value, content: row.content, next_step: row.next_step, contact_id: row.contact_id || '' }
   } else if (kind === 'opportunity') {
     const row = item as Opportunity
     activityForm.value = { ...activityForm.value, title: row.title, amount: row.amount, stage: row.stage, expected_close_date: row.expected_close_date }
@@ -193,7 +199,7 @@ async function saveActivity(): Promise<void> {
   try {
     const kind = activityEditor.value
     const path = kind === 'followup' ? `/crm/followups/${activityId.value}` : kind === 'opportunity' ? `/crm/opportunities/${activityId.value}` : `/crm/tasks/${activityId.value}`
-    const payload = kind === 'followup' ? { content: activityForm.value.content, next_step: activityForm.value.next_step } : kind === 'opportunity' ? { title: activityForm.value.title, amount: activityForm.value.amount, stage: activityForm.value.stage, expected_close_date: activityForm.value.expected_close_date } : { title: activityForm.value.title, description: activityForm.value.description, due_date: activityForm.value.due_date, status: activityForm.value.status }
+    const payload = kind === 'followup' ? { content: activityForm.value.content, next_step: activityForm.value.next_step, contact_id: activityForm.value.contact_id || null } : kind === 'opportunity' ? { title: activityForm.value.title, amount: activityForm.value.amount, stage: activityForm.value.stage, expected_close_date: activityForm.value.expected_close_date } : { title: activityForm.value.title, description: activityForm.value.description, due_date: activityForm.value.due_date, status: activityForm.value.status }
     await api(path, { method: 'PATCH', body: JSON.stringify(payload) })
     activityEditor.value = null
     notify('记录已更新')
@@ -238,10 +244,11 @@ async function addFollowup(): Promise<void> {
   try {
     await api(`/crm/customers/${detail.value.customer.id}/followups`, {
       method: 'POST',
-      body: JSON.stringify({ content: followupText.value.trim(), next_step: followupNext.value.trim() }),
+      body: JSON.stringify({ content: followupText.value.trim(), next_step: followupNext.value.trim(), contact_id: followupContactId.value || null }),
     })
     followupText.value = ''
     followupNext.value = ''
+    followupContactId.value = ''
     await openDetail(detail.value.customer.id)
     notify('跟进已记录')
   } catch (exc) {
@@ -359,7 +366,7 @@ onMounted(() => {
             </span>
           </div>
           <div>
-            <div>{{ c.contact_name || '—' }}</div>
+            <div>{{ c.contact_name || '—' }}<span v-if="(c.contact_count || 0) > 1" class="contact-count">共 {{ c.contact_count }} 人</span></div>
             <div class="sub">{{ c.contact_phone || c.contact_email || '' }}</div>
           </div>
           <div><span class="chip" :class="statusTone[c.status] || 'chip-neutral'">{{ statusLabel[c.status] || c.status }}</span></div>
@@ -401,8 +408,13 @@ onMounted(() => {
               </section>
 
               <section class="block">
+                <ContactManager :contacts="detail.contacts" :base-path="`/crm/customers/${detail.customer.id}/contacts`" item-path="/crm/contacts" title="全部联系人" @refresh="openDetail(detail.customer.id)" />
+              </section>
+
+              <section class="block">
                 <div class="block-title">跟进记录 <span class="faint">· {{ detail.followups.length }}</span></div>
                 <div class="composer">
+                  <label class="followup-contact"><span>对接联系人</span><select v-model="followupContactId"><option value="">未指定</option><option v-for="contact in detail.contacts.filter(item => item.is_active)" :key="contact.id" :value="contact.id">{{ contact.name }}<template v-if="contact.job_title"> · {{ contact.job_title }}</template></option></select></label>
                   <textarea v-model="followupText" rows="2" placeholder="记录一次沟通…" />
                   <div class="composer-row">
                     <input v-model="followupNext" placeholder="下一步（可选）" />
@@ -414,6 +426,7 @@ onMounted(() => {
                   <div class="dot" />
                   <button class="timeline-content" @click="openActivityEditor('followup', f)">
                     <div class="timeline-text">{{ f.content }}</div>
+                    <div v-if="f.contact_name_snapshot" class="timeline-next">对接人：{{ f.contact_name_snapshot }}</div>
                     <div v-if="f.next_step" class="timeline-next">下一步：{{ f.next_step }}</div>
                     <div class="timeline-time">{{ f.created_at?.slice(0, 16).replace('T', ' ') }} · 点击编辑</div>
                   </button>
@@ -493,7 +506,7 @@ onMounted(() => {
               </label>
             </div>
             <div class="two">
-              <label class="field"><span>联系人</span><input v-model="createForm.contact_name" /></label>
+              <label class="field"><span>主要联系人</span><input v-model="createForm.contact_name" /></label>
               <label class="field"><span>电话</span><input v-model="createForm.contact_phone" /></label>
             </div>
             <label class="field"><span>邮箱</span><input v-model="createForm.contact_email" type="email" /></label>
@@ -516,7 +529,7 @@ onMounted(() => {
         <div class="modal">
           <div class="modal-head"><h2>编辑{{ activityEditor === 'followup' ? '跟进记录' : activityEditor === 'opportunity' ? '商机' : '任务' }}</h2><button class="icon-btn" @click="activityEditor = null"><Icon name="x" :size="16" /></button></div>
           <div class="modal-body">
-            <template v-if="activityEditor === 'followup'"><label class="field"><span>沟通内容</span><textarea v-model="activityForm.content" rows="5" /></label><label class="field"><span>下一步</span><textarea v-model="activityForm.next_step" rows="2" /></label></template>
+            <template v-if="activityEditor === 'followup'"><label class="field"><span>对接联系人</span><select v-model="activityForm.contact_id"><option value="">未指定</option><option v-for="contact in detail?.contacts.filter(item => item.is_active || item.id === activityForm.contact_id)" :key="contact.id" :value="contact.id">{{ contact.name }}<template v-if="!contact.is_active">（已停用）</template></option></select></label><label class="field"><span>沟通内容</span><textarea v-model="activityForm.content" rows="5" /></label><label class="field"><span>下一步</span><textarea v-model="activityForm.next_step" rows="2" /></label></template>
             <template v-else-if="activityEditor === 'opportunity'"><label class="field"><span>商机名称</span><input v-model="activityForm.title" /></label><div class="two"><label class="field"><span>预计金额</span><input v-model.number="activityForm.amount" type="number" min="0" /></label><label class="field"><span>预计成交日</span><input v-model="activityForm.expected_close_date" type="date" /></label></div><label class="field"><span>商机阶段</span><select v-model="activityForm.stage"><option v-for="(label, value) in stageLabels" :key="value" :value="value">{{ label }}</option></select></label></template>
             <template v-else><label class="field"><span>任务标题</span><input v-model="activityForm.title" /></label><label class="field"><span>任务说明</span><textarea v-model="activityForm.description" rows="3" /></label><div class="two"><label class="field"><span>截止日期</span><input v-model="activityForm.due_date" type="date" /></label><label class="field"><span>状态</span><select v-model="activityForm.status"><option value="open">待处理</option><option value="done">已完成</option></select></label></div></template>
           </div>
@@ -706,6 +719,10 @@ onMounted(() => {
   color: var(--text-tertiary);
   margin-top: 1px;
 }
+
+.followup-contact { display: flex; flex-direction: column; gap: 5px; color: var(--text-tertiary); font-size: 10px; }
+.followup-contact select { min-height: 32px; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-surface); color: var(--text-primary); }
+.contact-count { margin-left: 7px; color: var(--text-tertiary); font-size: 10px; font-weight: 400; }
 
 .tags {
   display: flex;

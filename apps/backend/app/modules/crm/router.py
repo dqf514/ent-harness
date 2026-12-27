@@ -4,8 +4,9 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.actor import Actor
+from app.core.contact_schemas import ContactCreate, ContactUpdate
 from app.core.db import get_db
-from app.modules.crm import service
+from app.modules.crm import contact_service, service
 from app.modules.crm.schemas import (
     CustomerCreate,
     CustomerUpdate,
@@ -48,6 +49,26 @@ async def get_customer(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     return await service.get_customer(db, actor, customer_id)
+
+
+@router.get("/customers/{customer_id}/contacts")
+async def list_customer_contacts(customer_id: str, actor: Actor = Depends(get_actor), db: AsyncSession = Depends(get_db)) -> dict:
+    return await contact_service.list_contacts(db, actor, customer_id)
+
+
+@router.post("/customers/{customer_id}/contacts")
+async def create_customer_contact(customer_id: str, payload: ContactCreate, actor: Actor = Depends(get_actor), db: AsyncSession = Depends(get_db)) -> dict:
+    return await contact_service.create_contact(db, actor, customer_id, payload)
+
+
+@router.patch("/contacts/{contact_id}")
+async def update_customer_contact(contact_id: str, payload: ContactUpdate, actor: Actor = Depends(get_actor), db: AsyncSession = Depends(get_db)) -> dict:
+    return await contact_service.update_contact(db, actor, contact_id, payload)
+
+
+@router.delete("/contacts/{contact_id}")
+async def delete_customer_contact(contact_id: str, actor: Actor = Depends(get_actor), db: AsyncSession = Depends(get_db)) -> dict:
+    return await contact_service.delete_contact(db, actor, contact_id)
 
 
 @router.get("/customers/{customer_id}/360")

@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 class ContractCreate(BaseModel):
     contract_no: str = Field(min_length=1, max_length=64)
     customer_id: str
+    contact_id: str | None = None
     opportunity_id: str | None = None
     title: str = Field(min_length=1, max_length=200)
     amount: float = Field(gt=0)
@@ -28,6 +29,7 @@ class MilestoneCreate(BaseModel):
 class ContractUpdate(BaseModel):
     contract_no: str | None = Field(default=None, min_length=1, max_length=64)
     customer_id: str | None = None
+    contact_id: str | None = None
     opportunity_id: str | None = None
     title: str | None = Field(default=None, min_length=1, max_length=200)
     amount: float | None = Field(default=None, gt=0)

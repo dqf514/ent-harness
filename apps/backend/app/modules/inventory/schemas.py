@@ -38,6 +38,7 @@ class ContractCreate(BaseModel):
     contract_no: str = Field(min_length=1, max_length=64)
     title: str = Field(min_length=1, max_length=200)
     partner_id: str | None = None
+    contact_id: str | None = None
     crm_customer_id: str | None = None
     amount: float = Field(default=0.0, ge=0)
     status: str = "draft"
@@ -59,6 +60,7 @@ class ContractUpdate(BaseModel):
     contract_no: str | None = Field(default=None, min_length=1, max_length=64)
     title: str | None = Field(default=None, min_length=1, max_length=200)
     partner_id: str | None = None
+    contact_id: str | None = None
     crm_customer_id: str | None = None
     amount: float | None = Field(default=None, ge=0)
     status: str | None = None

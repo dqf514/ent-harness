@@ -4,6 +4,7 @@ import { onMounted, ref } from 'vue'
 import { api, ApiError } from '../api/client'
 import AttachmentPanel from '../components/AttachmentPanel.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import ContactManager from '../components/ContactManager.vue'
 import Icon from '../components/Icon.vue'
 import { copyText, type ContextMenuItem } from '../utils/contextMenu'
 import { setOperationStatus } from '../stores/status'
@@ -27,6 +28,7 @@ interface Partner {
   contact_name: string
   phone: string
   email: string
+  contact_count?: number
   is_active: boolean
 }
 
@@ -35,6 +37,8 @@ interface Contract {
   contract_no: string
   title: string
   partner_id?: string | null
+  contact_id?: string | null
+  contact_name_snapshot?: string
   amount: number
   status: string
   start_date: string
@@ -71,7 +75,8 @@ const confirmDelete = ref<{ title: string; message: string; path: string } | nul
 const attachmentTarget = ref<{ type: string; id: string; title: string } | null>(null)
 const materialForm = ref({ code: '', name: '', spec: '', unit: '', stock_qty: 0, safety_stock: 0, unit_price: 0, is_active: true })
 const partnerForm = ref({ name: '', partner_type: 'supplier', contact_name: '', phone: '', email: '', is_active: true })
-const contractForm = ref({ contract_no: '', title: '', partner_id: '', amount: 0, status: 'draft', start_date: '', end_date: '' })
+const partnerContacts = ref<any[]>([])
+const contractForm = ref({ contract_no: '', title: '', partner_id: '', contact_id: '', amount: 0, status: 'draft', start_date: '', end_date: '' })
 const saving = ref(false)
 
 const partnerTypeLabel: Record<string, string> = { supplier: '供应商', customer: '客户', both: '兼有' }
@@ -104,12 +109,26 @@ async function load(): Promise<void> {
   }
 }
 
+async function loadPartnerContacts(partnerId: string): Promise<void> {
+  if (!partnerId) { partnerContacts.value = []; return }
+  try { partnerContacts.value = (await api<{ items: any[] }>(`/inventory/partners/${partnerId}/contacts`)).items }
+  catch (exc) { error.value = exc instanceof ApiError ? exc.message : '联系人加载失败' }
+}
+async function refreshPartnerContacts(): Promise<void> {
+  await Promise.all([loadPartnerContacts(editingId.value), load()])
+}
+function onPartnerChange(): void {
+  contractForm.value.contact_id = ''
+  void loadPartnerContacts(contractForm.value.partner_id)
+}
+
 function openCreate(): void {
   editingId.value = ''
   editingStatus.value = ''
   materialForm.value = { code: '', name: '', spec: '', unit: '', stock_qty: 0, safety_stock: 0, unit_price: 0, is_active: true }
   partnerForm.value = { name: '', partner_type: 'supplier', contact_name: '', phone: '', email: '', is_active: true }
-  contractForm.value = { contract_no: '', title: '', partner_id: '', amount: 0, status: 'draft', start_date: '', end_date: '' }
+  contractForm.value = { contract_no: '', title: '', partner_id: '', contact_id: '', amount: 0, status: 'draft', start_date: '', end_date: '' }
+  partnerContacts.value = []
   modal.value = tab.value === 'materials' ? 'material' : tab.value === 'partners' ? 'partner' : 'contract'
 }
 
@@ -124,10 +143,12 @@ function openEdit(type: 'material' | 'partner' | 'contract', item: Material | Pa
     const row = item as Partner
     editingStatus.value = row.is_active ? 'active' : 'inactive'
     partnerForm.value = { name: row.name, partner_type: row.partner_type, contact_name: row.contact_name, phone: row.phone, email: row.email, is_active: row.is_active }
+    void loadPartnerContacts(row.id)
   } else {
     const row = item as Contract
     editingStatus.value = row.status
-    contractForm.value = { contract_no: row.contract_no, title: row.title, partner_id: row.partner_id || '', amount: row.amount, status: row.status, start_date: row.start_date, end_date: row.end_date }
+    contractForm.value = { contract_no: row.contract_no, title: row.title, partner_id: row.partner_id || '', contact_id: row.contact_id || '', amount: row.amount, status: row.status, start_date: row.start_date, end_date: row.end_date }
+    void loadPartnerContacts(row.partner_id || '')
   }
   modal.value = type
 }
@@ -169,7 +190,7 @@ async function save(): Promise<void> {
     } else if (modal.value === 'partner') {
       await api(editing ? `/inventory/partners/${editingId.value}` : '/inventory/partners', { method: editing ? 'PATCH' : 'POST', body: JSON.stringify(partnerForm.value) })
     } else {
-      const payload = { ...contractForm.value, partner_id: contractForm.value.partner_id || null }
+      const payload = { ...contractForm.value, partner_id: contractForm.value.partner_id || null, contact_id: contractForm.value.contact_id || null }
       await api(editing ? `/inventory/contracts/${editingId.value}` : '/inventory/contracts', { method: editing ? 'PATCH' : 'POST', body: JSON.stringify(payload) })
     }
     modal.value = ''
@@ -267,7 +288,7 @@ onMounted(load)
         <div v-for="p in partners" :key="p.id" class="row partner-row" v-contextmenu="inventoryMenu('inventory_partner', p)">
           <div class="strong">{{ p.name }} <span v-if="!p.is_active" class="chip chip-neutral">已停用</span></div>
           <div><span class="chip chip-neutral">{{ partnerTypeLabel[p.partner_type] || p.partner_type }}</span></div>
-          <div>{{ p.contact_name || '—' }}</div>
+          <div>{{ p.contact_name || '—' }}<span v-if="(p.contact_count || 0) > 1" class="contact-count">共 {{ p.contact_count }} 人</span></div>
           <div class="num">{{ p.phone || '—' }}</div>
           <div class="faint">{{ p.email || '—' }}</div>
           <div class="row-actions"><button class="btn btn-sm" @click="openEdit('partner', p)">浏览与编辑</button><button class="btn btn-sm" @click="attachmentTarget = { type: 'inventory_partner', id: p.id, title: `往来单位附件 · ${p.name}` }">附件</button></div>
@@ -296,7 +317,7 @@ onMounted(load)
 
     <Teleport to="body">
       <div v-if="modal" class="modal-backdrop" @mousedown.self="modal = ''">
-        <div class="modal">
+        <div class="modal" :class="{ wide: modal === 'partner' && editingId }">
           <div class="modal-head">
             <h2>{{ editingId ? '浏览与编辑' : '新增' }}{{ modal === 'material' ? '物料' : modal === 'partner' ? '往来单位' : '合同' }}</h2>
             <button class="icon-btn" @click="modal = ''"><Icon name="x" :size="16" /></button>
@@ -334,6 +355,8 @@ onMounted(load)
               </div>
               <label class="field"><span>邮箱</span><input v-model="partnerForm.email" type="email" /></label>
               <label v-if="editingId" class="check"><input v-model="partnerForm.is_active" type="checkbox" />启用往来单位（取消勾选即停用）</label>
+              <ContactManager v-if="editingId" :contacts="partnerContacts" :base-path="`/inventory/partners/${editingId}/contacts`" item-path="/inventory/contacts" title="全部联系人" @refresh="refreshPartnerContacts" />
+              <p v-else class="muted">保存往来单位后，可继续添加采购、销售、财务等多位联系人。</p>
             </template>
             <template v-else>
               <div class="two">
@@ -355,7 +378,8 @@ onMounted(load)
                   </select>
                 </label>
               </div>
-              <label class="field"><span>往来单位</span><select v-model="contractForm.partner_id" :disabled="editingStatus !== '' && editingStatus !== 'draft'"><option value="">不关联</option><option v-for="partner in partners" :key="partner.id" :value="partner.id">{{ partner.name }}</option></select></label>
+              <label class="field"><span>往来单位</span><select v-model="contractForm.partner_id" :disabled="editingStatus !== '' && editingStatus !== 'draft'" @change="onPartnerChange"><option value="">不关联</option><option v-for="partner in partners" :key="partner.id" :value="partner.id">{{ partner.name }}</option></select></label>
+              <label class="field"><span>合同联系人</span><select v-model="contractForm.contact_id" :disabled="!contractForm.partner_id || (editingStatus !== '' && editingStatus !== 'draft')"><option value="">未指定</option><option v-for="contact in partnerContacts.filter(item => item.is_active || item.id === contractForm.contact_id)" :key="contact.id" :value="contact.id">{{ contact.name }}<template v-if="contact.job_title"> · {{ contact.job_title }}</template><template v-if="!contact.is_active">（已停用）</template></option></select></label>
               <div class="two">
                 <label class="field"><span>开始日期</span><input v-model="contractForm.start_date" type="date" :disabled="editingStatus !== '' && editingStatus !== 'draft'" /></label>
                 <label class="field"><span>结束日期</span><input v-model="contractForm.end_date" type="date" :disabled="editingStatus !== '' && editingStatus !== 'draft'" /></label>
@@ -619,4 +643,5 @@ onMounted(load)
     opacity: 0;
   }
 }
+.contact-count { margin-left: 6px; color: var(--text-tertiary); font-size: 10px; font-weight: 400; }
 </style>

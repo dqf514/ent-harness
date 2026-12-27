@@ -4,9 +4,10 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.actor import Actor
+from app.core.contact_schemas import ContactCreate, ContactUpdate
 from app.core.db import get_db
 from app.modules.iam.deps import get_actor
-from app.modules.inventory import service
+from app.modules.inventory import contact_service, service
 from app.modules.inventory.schemas import (
     ContractCreate,
     ContractUpdate,
@@ -92,6 +93,26 @@ async def delete_partner(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     return await service.delete_partner(db, actor, partner_id)
+
+
+@router.get("/partners/{partner_id}/contacts")
+async def list_partner_contacts(partner_id: str, actor: Actor = Depends(get_actor), db: AsyncSession = Depends(get_db)) -> dict:
+    return await contact_service.list_contacts(db, actor, partner_id)
+
+
+@router.post("/partners/{partner_id}/contacts")
+async def create_partner_contact(partner_id: str, payload: ContactCreate, actor: Actor = Depends(get_actor), db: AsyncSession = Depends(get_db)) -> dict:
+    return await contact_service.create_contact(db, actor, partner_id, payload)
+
+
+@router.patch("/contacts/{contact_id}")
+async def update_partner_contact(contact_id: str, payload: ContactUpdate, actor: Actor = Depends(get_actor), db: AsyncSession = Depends(get_db)) -> dict:
+    return await contact_service.update_contact(db, actor, contact_id, payload)
+
+
+@router.delete("/contacts/{contact_id}")
+async def delete_partner_contact(contact_id: str, actor: Actor = Depends(get_actor), db: AsyncSession = Depends(get_db)) -> dict:
+    return await contact_service.delete_contact(db, actor, contact_id)
 
 
 @router.get("/contracts")

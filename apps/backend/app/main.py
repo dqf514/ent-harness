@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import select
 from starlette.routing import Route
 
 from app.core.config import settings
@@ -42,6 +43,13 @@ async def lifespan(app: FastAPI):
 
         await seed_finance_defaults(db)
         await seed_ai_defaults(db)
+        from app.modules.iam.models import User
+        from app.modules.crm.contact_service import migrate_legacy_contacts as migrate_customer_contacts
+        from app.modules.inventory.contact_service import migrate_legacy_contacts as migrate_partner_contacts
+
+        migration_user_id = (await db.execute(select(User.id).order_by(User.created_at).limit(1))).scalar_one()
+        await migrate_customer_contacts(db, migration_user_id)
+        await migrate_partner_contacts(db, migration_user_id)
         await db.commit()
     logger.info("WorkSpace backend ready (env=%s)", settings.env)
     mcp = getattr(app.state, "mcp", None)

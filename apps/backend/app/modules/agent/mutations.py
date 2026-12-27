@@ -57,6 +57,7 @@ def _m(action: str, title: str, permission: str, module: str, operation: str, ri
 
 
 def _registry() -> list[MutationSpec]:
+    from app.core.contact_schemas import ContactCreate, ContactUpdate
     from app.modules.crm.schemas import CustomerCreate, CustomerUpdate, FollowUpCreate, OpportunityCreate, OpportunityUpdate, TaskCreate, TaskUpdate
     from app.modules.datatable.schemas import RecordCreate, RecordUpdate, TableCreate, TableUpdate
     from app.modules.finance.schemas import AccountUpdate, CashAccountUpdate, VoucherCreate
@@ -76,6 +77,9 @@ def _registry() -> list[MutationSpec]:
         _m("crm.customer.create", "创建客户", "crm.customer", "crm", "create", "medium", "app.modules.crm.service", "create_customer", CustomerCreate),
         _m("crm.customer.update", "编辑客户", "crm.customer", "crm", "update", "medium", "app.modules.crm.service", "update_customer", CustomerUpdate, ("customer_id",)),
         _m("crm.customer.delete", "删除无下游引用客户", "crm.customer", "crm", "delete", "high", "app.modules.crm.service", "delete_customer", ids=("customer_id",)),
+        _m("crm.contact.create", "新增客户联系人", "crm.customer", "crm", "create", "medium", "app.modules.crm.contact_service", "create_contact", ContactCreate, ("customer_id",)),
+        _m("crm.contact.update", "编辑客户联系人或主要联系人", "crm.customer", "crm", "update", "medium", "app.modules.crm.contact_service", "update_contact", ContactUpdate, ("contact_id",)),
+        _m("crm.contact.delete", "删除未被引用客户联系人", "crm.customer", "crm", "delete", "high", "app.modules.crm.contact_service", "delete_contact", ids=("contact_id",)),
         _m("crm.followup.create", "记录客户跟进", "crm.customer", "crm", "create", "medium", "app.modules.crm.service", "add_followup", FollowUpCreate, ("customer_id",)),
         _m("crm.followup.update", "编辑客户跟进", "crm.customer", "crm", "update", "medium", "app.modules.crm.service", "update_followup", FollowUpCreate, ("followup_id",)),
         _m("crm.followup.delete", "删除客户跟进", "crm.customer", "crm", "delete", "high", "app.modules.crm.service", "delete_followup", ids=("followup_id",)),
@@ -91,6 +95,9 @@ def _registry() -> list[MutationSpec]:
         _m("inventory.partner.create", "创建往来单位", "inventory.partners", "inventory", "create", "medium", "app.modules.inventory.service", "create_partner", PartnerCreate),
         _m("inventory.partner.update", "编辑或停用往来单位", "inventory.partners", "inventory", "update", "medium", "app.modules.inventory.service", "update_partner", PartnerUpdate, ("partner_id",)),
         _m("inventory.partner.delete", "删除无引用往来单位", "inventory.partners", "inventory", "delete", "high", "app.modules.inventory.service", "delete_partner", ids=("partner_id",)),
+        _m("inventory.contact.create", "新增往来单位联系人", "inventory.partners", "inventory", "create", "medium", "app.modules.inventory.contact_service", "create_contact", ContactCreate, ("partner_id",)),
+        _m("inventory.contact.update", "编辑往来单位联系人或主要联系人", "inventory.partners", "inventory", "update", "medium", "app.modules.inventory.contact_service", "update_contact", ContactUpdate, ("contact_id",)),
+        _m("inventory.contact.delete", "删除未被引用往来单位联系人", "inventory.partners", "inventory", "delete", "high", "app.modules.inventory.contact_service", "delete_contact", ids=("contact_id",)),
         _m("inventory.contract.create", "创建库存合同", "inventory.contracts", "inventory", "create", "medium", "app.modules.inventory.service", "create_contract", ContractCreate),
         _m("inventory.contract.update", "编辑库存合同或变更状态", "inventory.contracts", "inventory", "update", "high", "app.modules.inventory.service", "update_contract", ContractUpdate, ("contract_id",)),
         _m("inventory.contract.delete", "删除库存草稿合同", "inventory.contracts", "inventory", "delete", "high", "app.modules.inventory.service", "delete_contract", ids=("contract_id",)),
