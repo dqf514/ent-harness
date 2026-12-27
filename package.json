@@ -4,8 +4,11 @@
   "version": "0.1.0",
   "scripts": {
     "dev:renderer": "pnpm --filter @ent/renderer dev",
+    "dev:website": "pnpm --filter @ent/website dev",
     "build:renderer": "pnpm --filter @ent/renderer build",
+    "build:website": "pnpm --filter @ent/website build",
     "typecheck:renderer": "pnpm --filter @ent/renderer typecheck",
+    "build:client": "pnpm build:renderer && pnpm --filter @ent/desktop build:win && node scripts/make-download-manifest.mjs",
     "dev:desktop": "pnpm --filter @ent/desktop dev"
   },
   "packageManager": "pnpm@11.5.2"

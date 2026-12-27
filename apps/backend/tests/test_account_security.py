@@ -78,6 +78,13 @@ async def test_first_login_password_change_and_default_role_templates(client):
         "/api/v1/auth/login", json={"username": "first_user", "password": "initial123"},
     )
     assert first_login.json()["actor"]["must_change_password"] is True
+    duplicate_email = await client.post(
+        "/api/v1/iam/users",
+        json={"username": "duplicate_email", "password": "initial123", "email": "first@example.com"},
+        headers=headers,
+    )
+    assert duplicate_email.status_code == 409
+    assert duplicate_email.json()["code"] == "email_exists"
 
 
 async def test_email_password_reset_is_hashed_single_use_and_branded(client, session_factory, monkeypatch):
@@ -90,7 +97,7 @@ async def test_email_password_reset_is_hashed_single_use_and_branded(client, ses
     )
     assert brand.status_code == 200
     public = await client.get("/api/v1/platform/branding")
-    assert public.json() == {"app_name": "安全协同", "company_name": "安全测试企业"}
+    assert public.json() == {"app_name": "安全协同", "company_name": "安全测试企业", "is_dev": True}
     await _configure_smtp(client, token)
 
     sent: list[tuple[str, str, str]] = []
@@ -137,6 +144,9 @@ async def test_email_password_reset_is_hashed_single_use_and_branded(client, ses
 
     old_login = await client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"})
     assert old_login.status_code == 401
+    old_session = await client.get("/api/v1/auth/me", headers=headers)
+    assert old_session.status_code == 401
+    assert old_session.json()["code"] == "session_revoked"
     await _login(client, password="resetadmin123")
 
 

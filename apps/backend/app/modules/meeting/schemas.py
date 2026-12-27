@@ -29,6 +29,11 @@ class JoinRequest(BaseModel):
     password: str = ""
 
 
+class JoinByCodeRequest(BaseModel):
+    meeting_code: str = Field(min_length=6, max_length=16)
+    password: str = ""
+
+
 class RecordingCreate(BaseModel):
     title: str = ""
     file_url: str = ""

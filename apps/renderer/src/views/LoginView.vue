@@ -2,7 +2,7 @@
 import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { api, ApiError } from '../api/client'
+import { api, ApiError, getServerAddress, setApiBase } from '../api/client'
 import Icon from '../components/Icon.vue'
 import { useSessionStore } from '../stores/session'
 
@@ -22,9 +22,27 @@ const rememberUsername = ref(Boolean(localStorage.getItem(USERNAME_KEY)))
 const rememberMe = ref(false)
 const error = ref('')
 const loading = ref(false)
-const appName = ref('Ent Harness')
+const appName = ref('WorkSpace')
+const showDemo = ref(false)
+const isDesktop = Boolean(window.entDesktop)
+const serverOpen = ref(false)
+const serverAddress = ref(getServerAddress())
+const serverMessage = ref('')
 
-const features = ['流程 · 财务 · 物料 · 数据表', 'CRM · 知识库 · AI 工作台', '视频会议与 AI 纪要', '常驻 AI 助手，写操作走审批']
+function saveServer(): void {
+  try {
+    setApiBase(serverAddress.value)
+    serverAddress.value = getServerAddress()
+    serverMessage.value = '服务器已保存'
+    serverOpen.value = false
+    void loadBranding()
+    if (loginMode.value === 'username') void refreshCaptcha()
+  } catch (exc) {
+    serverMessage.value = exc instanceof Error ? exc.message : '服务器地址无效'
+  }
+}
+
+const features = ['流程 · 财务 · 物料 · 数据表', '客户 · 知识库 · AI 研究', '视频会议与 AI 纪要', '常驻 AI 助手，写操作走审批']
 
 async function refreshCaptcha(): Promise<void> {
   if (loginMode.value !== 'username') return
@@ -83,12 +101,18 @@ async function submit(): Promise<void> {
   }
 }
 
+async function loadBranding(): Promise<void> {
+  try {
+    const brand = await api<{ app_name: string; is_dev?: boolean }>('/platform/branding')
+    appName.value = brand.app_name
+    showDemo.value = Boolean(brand.is_dev)
+    document.title = brand.app_name
+  } catch { /* 保留默认品牌，登录错误由登录流程显示 */ }
+}
+
 onMounted(() => {
   if (loginMode.value === 'username') void refreshCaptcha()
-  void api<{ app_name: string }>('/platform/branding').then((brand) => {
-    appName.value = brand.app_name
-    document.title = brand.app_name
-  }).catch(() => undefined)
+  void loadBranding()
 })
 </script>
 
@@ -180,8 +204,19 @@ onMounted(() => {
           <Icon v-if="!loading" name="arrow-right" :size="16" />
         </button>
 
-        <div class="login-hint">
+        <div v-if="showDemo && !isDesktop" class="login-hint">
           演示账号：<code>admin / admin123</code> 或 <code>demo / demo1234</code>
+        </div>
+
+        <div v-if="isDesktop" class="server-settings">
+          <button type="button" class="server-toggle" @click="serverOpen = !serverOpen">
+            <Icon name="settings" :size="13" />企业服务器<span>{{ serverAddress }}</span><Icon name="chevron-down" :size="13" />
+          </button>
+          <div v-if="serverOpen" class="server-editor">
+            <input v-model="serverAddress" placeholder="https://ent.example.com" @keydown.enter.prevent="saveServer" />
+            <button type="button" class="btn btn-sm" @click="saveServer">保存</button>
+          </div>
+          <span v-if="serverMessage" class="server-message">{{ serverMessage }}</span>
         </div>
       </form>
     </section>
@@ -471,6 +506,13 @@ onMounted(() => {
   font-family: ui-monospace, monospace;
   font-size: 10px;
 }
+
+.server-settings { margin-top: 14px; text-align: center; }
+.server-toggle { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; border: 0; background: transparent; color: var(--text-tertiary); font-size: 11px; }
+.server-toggle span { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.server-editor { display: flex; gap: 6px; margin-top: 9px; }
+.server-editor input { flex: 1; min-width: 0; height: 32px; padding: 0 9px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-surface); color: var(--text-primary); font-size: 11px; }
+.server-message { display: block; margin-top: 6px; color: var(--accent); font-size: 11px; }
 
 .spin {
   animation: spin 0.8s linear infinite;

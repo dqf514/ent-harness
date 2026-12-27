@@ -7,7 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.actor import Actor
 from app.core.config import settings
 from app.core.db import SessionLocal, get_db
-from app.core.registry import PermissionDef
 from app.core.security import decode_access_token
 from app.core.tools import ToolSpec
 from app.modules.iam.deps import get_actor
@@ -26,6 +25,7 @@ async def public_branding(db: AsyncSession = Depends(get_db)) -> dict:
     return {
         "app_name": brand.get("app_name") or settings.app_name,
         "company_name": brand.get("company_name") or "",
+        "is_dev": settings.env == "dev",
     }
 
 

@@ -1,5 +1,6 @@
 packages:
   - "apps/renderer"
+  - "apps/website"
   - "apps/desktop"
   - "packages/*"
 

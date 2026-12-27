@@ -73,7 +73,7 @@ async def request_password_reset(db: AsyncSession, email: str) -> dict:
     )
     db.add(row)
     brand = await get_value(db, "brand", {})
-    app_name = brand.get("app_name") or "Ent Harness"
+    app_name = brand.get("app_name") or "WorkSpace"
     await send_notification_email(
         db,
         user.email or email,
@@ -132,5 +132,6 @@ async def confirm_password_reset(db: AsyncSession, email: str, code: str, new_pa
     user.password_hash = hash_password(new_password)
     user.must_change_password = False
     user.password_changed_at = now
+    user.session_version += 1
     await db.commit()
     return {"ok": True, "message": "密码已重置，请使用新密码登录"}

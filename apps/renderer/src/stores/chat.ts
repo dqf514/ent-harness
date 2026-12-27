@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 
-import { api, API_BASE, getToken } from '../api/client'
+import { api, getApiBase, getToken } from '../api/client'
 import { useSessionStore } from './session'
 
 export interface ChatUser {
@@ -276,7 +276,7 @@ export const useChatStore = defineStore('chat', {
     async uploadFile(file: File): Promise<ChatAttachment> {
       const form = new FormData()
       form.append('file', file)
-      const response = await fetch(`${API_BASE}/chat/upload`, {
+      const response = await fetch(`${getApiBase()}/chat/upload`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${getToken() || ''}` },
         body: form,
@@ -344,19 +344,38 @@ export const useChatStore = defineStore('chat', {
     },
     async removeMember(userId: string): Promise<void> {
       if (!this.activeId) return
-      const detail = await api<Conversation>(`/chat/conversations/${this.activeId}/members/${userId}`, {
+      const conversationId = this.activeId
+      const detail = await api<Conversation | { left: boolean; conversation_id: string }>(`/chat/conversations/${conversationId}/members/${userId}`, {
         method: 'DELETE',
       })
+      if ('left' in detail) {
+        this.activeId = ''
+        this.active = null
+        this.messages = []
+        await this.loadConversations()
+        return
+      }
       this.active = detail
       this.recomputeReadCounts()
+    },
+    async hideActiveConversation(): Promise<void> {
+      if (!this.activeId) return
+      const conversationId = this.activeId
+      await api(`/chat/conversations/${conversationId}`, { method: 'DELETE' })
+      this.activeId = ''
+      this.active = null
+      this.messages = []
+      await this.loadConversations()
     },
     connectWs(): void {
       if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return
       const token = getToken()
       if (!token) return
-      const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-      const host = window.location.host || '127.0.0.1:5173'
-      const url = `${scheme}://${host}/api/v1/realtime?token=${encodeURIComponent(token)}`
+      const base = new URL(getApiBase(), window.location.href)
+      base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:'
+      base.pathname = `${base.pathname.replace(/\/$/, '')}/realtime`
+      base.search = `token=${encodeURIComponent(token)}`
+      const url = base.toString()
       try {
         const ws = new WebSocket(url)
         this.ws = ws

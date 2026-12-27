@@ -1,695 +1,142 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-
 import { api, ApiError } from '../api/client'
+import AttachmentPanel from '../components/AttachmentPanel.vue'
 import Icon from '../components/Icon.vue'
+import { today as currentDay } from '../utils/datetime'
+import { copyText, type ContextMenuItem } from '../utils/contextMenu'
+import { setOperationStatus } from '../stores/status'
 
-interface Account {
-  id: string
-  code: string
-  name: string
-  category: string
-  direction: string
-}
+interface Account { id: string; code: string; name: string; category: string; direction: string; is_active?: boolean }
+interface Voucher { id: string; voucher_no: string; voucher_date: string; summary: string; status: string; source_type: string; created_by: string; total_debit: number; total_credit: number; review_comment: string; lines: any[] }
+interface CashAccount { id: string; name: string; account_id: string; currency?: string; opening_balance: number; book_balance: number; gl_balance: number; difference: number; is_active?: boolean }
+interface CashTransaction { id: string; cash_account_id: string; direction: string; amount: number; business_date: string; summary: string; counterparty: string; source_type: string; reference_no: string }
+interface Period { id: string; year: number; month: number; status: string; reopen_reason: string }
 
-interface VoucherLine {
-  id: string
-  line_no: number
-  account_id: string
-  account_code: string
-  account_name: string
-  summary: string
-  debit: number
-  credit: number
-}
+const loading = ref(false), saving = ref(false), error = ref(''), toast = ref('')
+const tab = ref<'vouchers' | 'cash' | 'periods' | 'trial' | 'accounts'>('vouchers')
+const accounts = ref<Account[]>([]), vouchers = ref<Voucher[]>([]), detail = ref<Voucher | null>(null)
+const stats = ref({ vouchers: 0, drafts: 0, pending_review: 0, posted: 0, posted_amount: 0 })
+const trial = ref<any>({ items: [], total_debit: 0, total_credit: 0 }), cashAccounts = ref<CashAccount[]>([]), cashTransactions = ref<CashTransaction[]>([]), periods = ref<Period[]>([])
+const showEditor = ref(false), showCash = ref(false), editingId = ref(''), reviewComment = ref(''), statusFilter = ref('')
+const today = currentDay()
+const form = ref({ voucher_date: today, summary: '', submit: false, lines: [{ account_code: '', summary: '', debit: 0, credit: 0 }, { account_code: '', summary: '', debit: 0, credit: 0 }] })
+const cashForm = ref({ cash_account_id: '', offset_account_id: '', direction: 'in', amount: 0, business_date: today, summary: '', counterparty: '', reference_no: '' })
+const periodForm = ref({ year: new Date().getFullYear(), month: new Date().getMonth() + 1, reason: '' })
+const masterModal = ref(false), masterTab = ref<'sets' | 'accounts' | 'cash'>('sets'), masterType = ref<'' | 'sets' | 'accounts' | 'cash'>(''), masterId = ref('')
+const accountSets = ref<any[]>([]), masterAccounts = ref<Account[]>([]), masterCashAccounts = ref<CashAccount[]>([])
+const setForm = ref({ name: '', code: '', currency: 'CNY', fiscal_year_start_month: 1, voucher_prefix: '记', is_active: true, is_current: false })
+const accountForm = ref({ code: '', name: '', category: 'asset', direction: 'debit', is_active: true })
+const cashAccountForm = ref({ name: '', account_id: '', currency: 'CNY', opening_balance: 0, is_active: true })
+const statusLabels: Record<string, string> = { draft: '草稿', pending_review: '待审核', reviewed: '已审核', posted: '已过账', rejected: '已驳回' }
+const statusTones: Record<string, string> = { draft: 'chip-neutral', pending_review: 'chip-warning', reviewed: 'chip-accent', posted: 'chip-success', rejected: 'chip-danger' }
 
-interface Voucher {
-  id: string
-  voucher_no: string
-  voucher_date: string
-  summary: string
-  status: string
-  total_debit: number
-  total_credit: number
-  lines: VoucherLine[]
-  posted_at: string | null
-}
-
-interface TrialBalance {
-  items: { code: string; name: string; direction: string; debit: number; credit: number; balance: number }[]
-  total_debit: number
-  total_credit: number
-}
-
-interface Stats {
-  vouchers: number
-  drafts: number
-  posted: number
-  posted_amount: number
-}
-
-type Tab = 'vouchers' | 'trial' | 'accounts'
-
-const tabs: { id: Tab; label: string }[] = [
-  { id: 'vouchers', label: '记账凭证' },
-  { id: 'trial', label: '科目余额表' },
-  { id: 'accounts', label: '会计科目' },
-]
-const tab = ref<Tab>('vouchers')
-const loading = ref(false)
-const error = ref('')
-const toast = ref('')
-
-const stats = ref<Stats | null>(null)
-const accounts = ref<Account[]>([])
-const vouchers = ref<Voucher[]>([])
-const trial = ref<TrialBalance | null>(null)
-const detail = ref<Voucher | null>(null)
-const showCreate = ref(false)
-const saving = ref(false)
-
-const today = new Date().toISOString().slice(0, 10)
-const form = ref({
-  voucher_date: today,
-  summary: '',
-  lines: [
-    { account_code: '', summary: '', debit: 0, credit: 0 },
-    { account_code: '', summary: '', debit: 0, credit: 0 },
-  ],
-})
-
-function notify(message: string): void {
-  toast.value = message
-  window.setTimeout(() => (toast.value = ''), 2200)
-}
-
-async function load(): Promise<void> {
-  loading.value = true
-  error.value = ''
+function money(value: number) { return `¥ ${Number(value || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` }
+function notify(message: string) { toast.value = message; setOperationStatus(message, 'success'); window.setTimeout(() => toast.value = '', 2300) }
+function showError(exc: unknown) { error.value = exc instanceof ApiError ? exc.message : '操作失败，请稍后重试' }
+async function load() {
+  loading.value = true; error.value = ''
   try {
-    const [s, a, v] = await Promise.all([
-      api<Stats>('/finance/stats'),
-      api<{ items: Account[] }>('/finance/accounts'),
-      api<{ items: Voucher[] }>('/finance/vouchers'),
+    const [s, a, v, t, ca, ct, p] = await Promise.all([
+      api<typeof stats.value>('/finance/stats'), api<{ items: Account[] }>('/finance/accounts'), api<{ items: Voucher[] }>(`/finance/vouchers?status=${statusFilter.value}`),
+      api<any>('/finance/reports/trial-balance'), api<{ items: CashAccount[] }>('/finance/cash/accounts'), api<{ items: CashTransaction[] }>('/finance/cash/transactions'), api<{ items: Period[] }>('/finance/periods'),
     ])
-    stats.value = s
-    accounts.value = a.items
-    vouchers.value = v.items
-    trial.value = await api<TrialBalance>('/finance/reports/trial-balance')
-  } catch (exc) {
-    error.value = exc instanceof ApiError ? exc.message : '加载失败'
-  } finally {
-    loading.value = false
-  }
+    stats.value = s; accounts.value = a.items; vouchers.value = v.items; trial.value = t; cashAccounts.value = ca.items; cashTransactions.value = ct.items; periods.value = p.items
+    if (!cashForm.value.cash_account_id && ca.items[0]) cashForm.value.cash_account_id = ca.items[0].id
+    if (detail.value) detail.value = await api<Voucher>(`/finance/vouchers/${detail.value.id}`)
+  } catch (exc) { showError(exc) } finally { loading.value = false }
 }
-
-function addLine(): void {
-  form.value.lines.push({ account_code: '', summary: '', debit: 0, credit: 0 })
+function voucherMenu(voucher: Voucher): ContextMenuItem[] {
+  return [
+    { id: 'open', label: '打开凭证', icon: 'file-text', action: () => { detail.value = voucher } },
+    { id: 'copy', label: '复制凭证号', icon: 'copy', action: () => copyText(voucher.voucher_no) },
+    ...(['draft', 'rejected'].includes(voucher.status) ? [{ id: 'submit', label: '提交审核', icon: 'arrow-up-right', action: () => { detail.value = voucher; void voucherAction('submit') } }] : []),
+    ...(voucher.status === 'pending_review' ? [{ id: 'review', label: '审核凭证', icon: 'clipboard-check', action: () => { detail.value = voucher } }] : []),
+    ...(voucher.status === 'reviewed' ? [{ id: 'post', label: '确认过账', icon: 'check-circle', action: () => { detail.value = voucher; void voucherAction('post') } }] : []),
+  ]
 }
-
-function removeLine(index: number): void {
-  if (form.value.lines.length <= 2) return
-  form.value.lines.splice(index, 1)
+function openEditor(voucher?: Voucher) {
+  editingId.value = voucher?.id || ''
+  form.value = voucher ? { voucher_date: voucher.voucher_date, summary: voucher.summary, submit: false, lines: voucher.lines.map(l => ({ account_code: l.account_code, summary: l.summary, debit: l.debit, credit: l.credit })) } : { voucher_date: today, summary: '', submit: false, lines: [{ account_code: '', summary: '', debit: 0, credit: 0 }, { account_code: '', summary: '', debit: 0, credit: 0 }] }
+  showEditor.value = true
 }
-
-async function createVoucher(): Promise<void> {
-  if (saving.value) return
-  saving.value = true
+function addLine() { form.value.lines.push({ account_code: '', summary: '', debit: 0, credit: 0 }) }
+function removeLine(index: number) { if (form.value.lines.length > 2) form.value.lines.splice(index, 1) }
+async function saveVoucher() {
+  saving.value = true; error.value = ''
+  try { await api<Voucher>(editingId.value ? `/finance/vouchers/${editingId.value}` : '/finance/vouchers', { method: editingId.value ? 'PUT' : 'POST', body: JSON.stringify(form.value) }); showEditor.value = false; notify(form.value.submit ? '凭证已保存并提交审核' : '凭证草稿已保存'); await load() } catch (exc) { showError(exc) } finally { saving.value = false }
+}
+async function voucherAction(kind: 'submit' | 'post') {
+  if (!detail.value) return
+  try { await api(`/finance/vouchers/${detail.value.id}/${kind}`, { method: 'POST' }); notify(kind === 'submit' ? '已提交审核' : '凭证已过账'); await load() } catch (exc) { showError(exc) }
+}
+async function review(approve: boolean) {
+  if (!detail.value) return
+  try { await api(`/finance/vouchers/${detail.value.id}/review`, { method: 'POST', body: JSON.stringify({ approve, comment: reviewComment.value }) }); reviewComment.value = ''; notify(approve ? '审核已通过' : '凭证已驳回'); await load() } catch (exc) { showError(exc) }
+}
+async function createCash() {
+  saving.value = true; error.value = ''
+  try { await api('/finance/cash/transactions', { method: 'POST', body: JSON.stringify(cashForm.value) }); showCash.value = false; cashForm.value.summary = ''; notify('收付款已确认并生成待审核凭证'); await load() } catch (exc) { showError(exc) } finally { saving.value = false }
+}
+async function periodAction(kind: 'close' | 'reopen') {
+  try { await api(`/finance/periods/${kind}`, { method: 'POST', body: JSON.stringify(periodForm.value) }); periodForm.value.reason = ''; notify(kind === 'close' ? '会计期间已结账' : '期间已重新打开并留痕'); await load() } catch (exc) { showError(exc) }
+}
+async function deleteVoucher() {
+  if (!detail.value || !window.confirm(`确定删除草稿凭证“${detail.value.voucher_no}”吗？已过账或业务来源凭证不能删除。`)) return
+  try { await api(`/finance/vouchers/${detail.value.id}`, { method: 'DELETE' }); detail.value = null; notify('草稿凭证已删除'); await load() } catch (exc) { showError(exc) }
+}
+async function loadMaster() {
   try {
-    const created = await api<Voucher>('/finance/vouchers', {
-      method: 'POST',
-      body: JSON.stringify(form.value),
-    })
-    showCreate.value = false
-    form.value = {
-      voucher_date: today,
-      summary: '',
-      lines: [
-        { account_code: '', summary: '', debit: 0, credit: 0 },
-        { account_code: '', summary: '', debit: 0, credit: 0 },
-      ],
-    }
-    detail.value = created
-    notify('凭证草稿已创建')
-    await load()
-  } catch (exc) {
-    error.value = exc instanceof ApiError ? exc.message : '保存失败'
-  } finally {
-    saving.value = false
-  }
+    const [sets, accountRows, cashRows] = await Promise.all([api<{ items: any[] }>('/finance/account-sets'), api<{ items: Account[] }>('/finance/accounts?include_inactive=true'), api<{ items: CashAccount[] }>('/finance/cash/accounts?include_inactive=true')])
+    accountSets.value = sets.items; masterAccounts.value = accountRows.items; masterCashAccounts.value = cashRows.items
+  } catch (exc) { showError(exc) }
 }
-
-async function postVoucher(v: Voucher): Promise<void> {
+function openMaster(tab: 'sets' | 'accounts' | 'cash' = 'sets') { masterTab.value = tab; masterType.value = ''; masterModal.value = true; void loadMaster() }
+function editMaster(type: 'sets' | 'accounts' | 'cash', row: any) {
+  masterType.value = type; masterId.value = row.id; error.value = ''
+  if (type === 'sets') setForm.value = { name: row.name, code: row.code, currency: row.currency, fiscal_year_start_month: row.fiscal_year_start_month, voucher_prefix: row.voucher_prefix, is_active: row.is_active, is_current: row.is_current }
+  else if (type === 'accounts') accountForm.value = { code: row.code, name: row.name, category: row.category, direction: row.direction, is_active: row.is_active }
+  else cashAccountForm.value = { name: row.name, account_id: row.account_id, currency: row.currency || 'CNY', opening_balance: row.opening_balance, is_active: row.is_active !== false }
+}
+async function saveMaster() {
+  if (!masterType.value || saving.value) return
+  saving.value = true; error.value = ''
   try {
-    const updated = await api<Voucher>(`/finance/vouchers/${v.id}/post`, { method: 'POST' })
-    detail.value = updated
-    notify('凭证已过账')
-    await load()
-  } catch (exc) {
-    error.value = exc instanceof ApiError ? exc.message : '过账失败'
-  }
+    const type = masterType.value
+    const path = type === 'sets' ? `/finance/account-sets/${masterId.value}` : type === 'accounts' ? `/finance/accounts/${masterId.value}` : `/finance/cash/accounts/${masterId.value}`
+    const payload = type === 'sets' ? { name: setForm.value.name, currency: setForm.value.currency, fiscal_year_start_month: setForm.value.fiscal_year_start_month, voucher_prefix: setForm.value.voucher_prefix, is_active: setForm.value.is_active } : type === 'accounts' ? accountForm.value : cashAccountForm.value
+    await api(path, { method: 'PATCH', body: JSON.stringify(payload) })
+    masterType.value = ''; masterId.value = ''; notify('财务主数据已保存'); await Promise.all([loadMaster(), load()])
+  } catch (exc) { showError(exc) } finally { saving.value = false }
 }
-
-function money(value: number): string {
-  return `¥ ${value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+async function activateSet() {
+  try { await api(`/finance/account-sets/${masterId.value}/activate`, { method: 'POST' }); masterType.value = ''; notify('当前账套已切换'); await Promise.all([loadMaster(), load()]) } catch (exc) { showError(exc) }
 }
-
 onMounted(load)
 </script>
 
 <template>
   <div class="page">
-    <div class="page-head">
-      <div>
-        <h1 class="page-title">财务</h1>
-        <p class="page-subtitle">会计科目、记账凭证、过账与试算平衡表；凭证草稿校验借贷平衡后才允许过账</p>
-      </div>
-      <button class="btn btn-primary" @click="showCreate = true">
-        <Icon name="wallet" :size="15" />
-        新建凭证
-      </button>
-    </div>
-
+    <div class="page-head"><div><h1 class="page-title">财务</h1><p class="page-subtitle">制单、审核、过账职责分离；资金流水与业务单据进入同一总账和期间控制</p></div><div class="head-actions"><button class="btn" @click="openMaster()"><Icon name="settings" :size="14" />财务设置</button><button class="btn" @click="showCash = true">登记收付款</button><button class="btn btn-primary" @click="openEditor()"><Icon name="plus" :size="15" />新建凭证</button></div></div>
     <div v-if="error" class="alert">{{ error }}</div>
-
-    <div v-if="stats" class="stats">
-      <div class="card stat">
-        <div class="stat-label">凭证总数</div>
-        <div class="stat-value num">{{ stats.vouchers }}</div>
-        <div class="stat-hint">草稿 {{ stats.drafts }} · 已过账 {{ stats.posted }}</div>
-      </div>
-      <div class="card stat">
-        <div class="stat-label">已过账金额</div>
-        <div class="stat-value num">{{ money(stats.posted_amount) }}</div>
-        <div class="stat-hint">按借方发生额合计</div>
-      </div>
-    </div>
-
-    <div class="tabs">
-      <button v-for="item in tabs" :key="item.id" class="tab" :class="{ active: tab === item.id }" @click="tab = item.id">
-        {{ item.label }}
-      </button>
-    </div>
-
+    <div class="stats-grid"><div class="card stat"><span>凭证总数</span><strong>{{ stats.vouchers }}</strong><small>当前账套</small></div><div class="card stat"><span>待审核</span><strong>{{ stats.pending_review }}</strong><small>需要非制单人复核</small></div><div class="card stat"><span>已过账</span><strong>{{ stats.posted }}</strong><small>草稿 / 驳回 {{ stats.drafts }}</small></div><div class="card stat"><span>过账借方发生额</span><strong>{{ money(stats.posted_amount) }}</strong><small>当前账套累计</small></div></div>
+    <div class="toolbar"><div class="tabs"><button :class="{ active: tab === 'vouchers' }" @click="tab = 'vouchers'">记账凭证</button><button :class="{ active: tab === 'cash' }" @click="tab = 'cash'">出纳与对账</button><button :class="{ active: tab === 'periods' }" @click="tab = 'periods'">会计期间</button><button :class="{ active: tab === 'trial' }" @click="tab = 'trial'">科目余额表</button><button :class="{ active: tab === 'accounts' }" @click="tab = 'accounts'">会计科目</button></div><select v-if="tab === 'vouchers'" v-model="statusFilter" class="status-filter" @change="load"><option value="">全部状态</option><option value="draft">草稿</option><option value="pending_review">待审核</option><option value="reviewed">已审核</option><option value="posted">已过账</option><option value="rejected">已驳回</option></select></div>
     <div v-if="loading" class="card state">加载中…</div>
+    <section v-else-if="tab === 'vouchers'" class="card table-card"><div class="table voucher-row table-head"><span>凭证号</span><span>日期</span><span>摘要</span><span>借方合计</span><span>状态</span></div><button v-for="voucher in vouchers" :key="voucher.id" class="table voucher-row table-row" v-contextmenu="voucherMenu(voucher)" @click="detail = voucher; reviewComment = ''"><span class="mono">{{ voucher.voucher_no }}<small v-if="voucher.source_type !== 'manual'">{{ voucher.source_type }}</small></span><span class="num">{{ voucher.voucher_date }}</span><span>{{ voucher.summary || '—' }}</span><span class="num strong">{{ money(voucher.total_debit) }}</span><span><i class="chip" :class="statusTones[voucher.status]">{{ statusLabels[voucher.status] }}</i></span></button><div v-if="!vouchers.length" class="state">暂无凭证</div></section>
+    <section v-else-if="tab === 'cash'" class="cash-layout"><div class="cash-cards"><div v-for="account in cashAccounts" :key="account.id" class="card cash-card"><div><span>{{ account.name }}</span><i class="chip" :class="Math.abs(account.difference) < .005 ? 'chip-success' : 'chip-warning'">{{ Math.abs(account.difference) < .005 ? '已对上' : '有差异' }}</i></div><strong>{{ money(account.book_balance) }}</strong><p>总账余额 {{ money(account.gl_balance) }} · 差异 {{ money(account.difference) }}</p><button class="btn btn-sm" @click="openMaster('cash'); editMaster('cash', account)">账户设置</button></div></div><div class="card table-card"><div class="table cash-row table-head"><span>日期</span><span>摘要</span><span>方向</span><span>金额</span><span>来源 / 流水号</span></div><div v-for="transaction in cashTransactions" :key="transaction.id" class="table cash-row table-row"><span>{{ transaction.business_date }}</span><span>{{ transaction.summary }}</span><span><i class="chip" :class="transaction.direction === 'in' ? 'chip-success' : 'chip-warning'">{{ transaction.direction === 'in' ? '收款' : '付款' }}</i></span><span class="num strong">{{ money(transaction.amount) }}</span><span>{{ transaction.source_type }}<small>{{ transaction.reference_no || '—' }}</small></span></div><div v-if="!cashTransactions.length" class="state">暂无资金流水</div></div></section>
+    <section v-else-if="tab === 'periods'" class="period-layout"><div class="card period-form"><h2>期间控制</h2><p>结账前系统检查本期是否仍有未过账凭证。重新打开期间必须填写原因。</p><label>年度<input v-model.number="periodForm.year" type="number" /></label><label>月份<select v-model.number="periodForm.month"><option v-for="m in 12" :value="m">{{ m }} 月</option></select></label><label>重开原因<textarea v-model="periodForm.reason" rows="3" placeholder="重开期间时必填" /></label><div><button class="btn btn-primary" @click="periodAction('close')">结账</button><button class="btn" @click="periodAction('reopen')">重新打开</button></div></div><div class="card period-list"><h2>期间记录</h2><div v-for="period in periods" :key="period.id"><span>{{ period.year }} 年 {{ period.month }} 月</span><i class="chip" :class="period.status === 'closed' ? 'chip-success' : 'chip-warning'">{{ period.status === 'closed' ? '已结账' : '开放中' }}</i><small>{{ period.reopen_reason }}</small></div><p v-if="!periods.length" class="muted">尚无结账记录，各期间默认开放</p></div></section>
+    <section v-else-if="tab === 'trial'" class="card table-card"><div class="table trial-row table-head"><span>科目</span><span>借方发生</span><span>贷方发生</span><span>余额</span></div><div v-for="item in trial.items" :key="item.code" class="table trial-row table-row"><span><b class="mono">{{ item.code }}</b> {{ item.name }}</span><span class="num">{{ money(item.debit) }}</span><span class="num">{{ money(item.credit) }}</span><span class="num strong">{{ money(item.balance) }}</span></div><div v-if="trial.items.length" class="table trial-row table-row total"><span>合计</span><span class="num">{{ money(trial.total_debit) }}</span><span class="num">{{ money(trial.total_credit) }}</span><span /></div><div v-if="!trial.items.length" class="state">暂无已过账凭证</div></section>
+    <section v-else class="card account-list"><button v-for="account in accounts" :key="account.id" @click="openMaster('accounts'); editMaster('accounts', account)"><span class="mono">{{ account.code }}</span><b>{{ account.name }}</b><i class="chip chip-neutral">{{ account.category }}</i><small>{{ account.direction === 'debit' ? '借方' : '贷方' }}</small></button></section>
 
-    <!-- 凭证 -->
-    <div v-else-if="tab === 'vouchers'" class="card">
-      <div v-if="!vouchers.length" class="state">
-        <div class="state-title">还没有凭证</div>
-        <div class="state-sub">点击右上角「新建凭证」录入第一张</div>
-      </div>
-      <div v-else class="table">
-        <div class="row row-head">
-          <div>凭证号</div>
-          <div>日期</div>
-          <div>摘要</div>
-          <div class="right">借方合计</div>
-          <div>状态</div>
-        </div>
-        <button v-for="v in vouchers" :key="v.id" class="row row-data" @click="detail = v">
-          <div class="mono">{{ v.voucher_no }}</div>
-          <div class="num">{{ v.voucher_date }}</div>
-          <div>{{ v.summary || '—' }}</div>
-          <div class="right num">{{ money(v.total_debit) }}</div>
-          <div>
-            <span class="chip" :class="v.status === 'posted' ? 'chip-success' : 'chip-neutral'">
-              {{ v.status === 'posted' ? '已过账' : '草稿' }}
-            </span>
-          </div>
-        </button>
-      </div>
-    </div>
-
-    <!-- 试算平衡 -->
-    <div v-else-if="tab === 'trial'" class="card">
-      <div v-if="!trial" class="state">暂无数据</div>
-      <div v-else class="table">
-        <div class="row trial-row row-head">
-          <div>科目</div>
-          <div class="right">借方发生</div>
-          <div class="right">贷方发生</div>
-          <div class="right">余额</div>
-        </div>
-        <div v-if="!trial.items.length" class="state">暂无已过账凭证</div>
-        <div v-for="item in trial.items" :key="item.code" class="row trial-row">
-          <div><span class="mono">{{ item.code }}</span> {{ item.name }}</div>
-          <div class="right num">{{ item.debit.toFixed(2) }}</div>
-          <div class="right num">{{ item.credit.toFixed(2) }}</div>
-          <div class="right num strong">{{ item.balance.toFixed(2) }}</div>
-        </div>
-        <div v-if="trial.items.length" class="row trial-row total-row">
-          <div>合计</div>
-          <div class="right num">{{ trial.total_debit.toFixed(2) }}</div>
-          <div class="right num">{{ trial.total_credit.toFixed(2) }}</div>
-          <div class="right"></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 科目 -->
-    <div v-else class="card">
-      <div v-for="a in accounts" :key="a.id" class="account-row">
-        <span class="mono code">{{ a.code }}</span>
-        <span class="name">{{ a.name }}</span>
-        <span class="chip chip-neutral">{{ a.category }}</span>
-        <span class="faint">{{ a.direction === 'debit' ? '借方' : '贷方' }}</span>
-      </div>
-    </div>
-
-    <!-- 新建凭证 -->
-    <Teleport to="body">
-      <div v-if="showCreate" class="modal-backdrop" @mousedown.self="showCreate = false">
-        <div class="modal wide">
-          <div class="modal-head">
-            <h2>新建记账凭证</h2>
-            <button class="icon-btn" @click="showCreate = false"><Icon name="x" :size="16" /></button>
-          </div>
-          <div class="modal-body">
-            <div class="two">
-              <label class="field"><span>日期 *</span><input v-model="form.voucher_date" type="date" /></label>
-              <label class="field"><span>摘要</span><input v-model="form.summary" placeholder="凭证摘要" /></label>
-            </div>
-            <div class="lines">
-              <div v-for="(line, index) in form.lines" :key="index" class="line">
-                <select v-model="line.account_code" class="acc-select">
-                  <option value="">选择科目…</option>
-                  <option v-for="a in accounts" :key="a.id" :value="a.code">{{ a.code }} {{ a.name }}</option>
-                </select>
-                <input v-model="line.summary" class="line-summary" placeholder="分录摘要" />
-                <input v-model.number="line.debit" type="number" step="0.01" class="amt" placeholder="借方" />
-                <input v-model.number="line.credit" type="number" step="0.01" class="amt" placeholder="贷方" />
-                <button class="icon-btn" title="删除行" @click="removeLine(index)"><Icon name="x" :size="14" /></button>
-              </div>
-              <button class="btn btn-sm" @click="addLine">+ 添加分录</button>
-            </div>
-            <div class="balance-hint">
-              借方合计 {{ form.lines.reduce((s, l) => s + Number(l.debit || 0), 0).toFixed(2) }} ·
-              贷方合计 {{ form.lines.reduce((s, l) => s + Number(l.credit || 0), 0).toFixed(2) }}
-            </div>
-          </div>
-          <div class="modal-foot">
-            <button class="btn" @click="showCreate = false">取消</button>
-            <button class="btn btn-primary" :disabled="saving" @click="createVoucher">{{ saving ? '保存中…' : '保存草稿' }}</button>
-          </div>
-        </div>
-      </div>
-    </Teleport>
-
-    <!-- 凭证详情 -->
-    <Teleport to="body">
-      <div v-if="detail" class="modal-backdrop" @mousedown.self="detail = null">
-        <div class="modal wide">
-          <div class="modal-head">
-            <h2>{{ detail.voucher_no }}</h2>
-            <button class="icon-btn" @click="detail = null"><Icon name="x" :size="16" /></button>
-          </div>
-          <div class="modal-body">
-            <div class="kv"><span>日期</span><span>{{ detail.voucher_date }}</span></div>
-            <div class="kv"><span>摘要</span><span>{{ detail.summary || '—' }}</span></div>
-            <div class="kv"><span>状态</span><span>{{ detail.status === 'posted' ? '已过账' : '草稿' }}</span></div>
-            <table class="voucher-table">
-              <thead>
-                <tr><th>科目</th><th>摘要</th><th class="right">借方</th><th class="right">贷方</th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="l in detail.lines" :key="l.id">
-                  <td><span class="mono">{{ l.account_code }}</span> {{ l.account_name }}</td>
-                  <td>{{ l.summary || '—' }}</td>
-                  <td class="right num">{{ l.debit ? l.debit.toFixed(2) : '' }}</td>
-                  <td class="right num">{{ l.credit ? l.credit.toFixed(2) : '' }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="modal-foot">
-            <button class="btn" @click="detail = null">关闭</button>
-            <button v-if="detail.status === 'draft'" class="btn btn-primary" @click="postVoucher(detail)">过账</button>
-          </div>
-        </div>
-      </div>
-    </Teleport>
-
-    <Transition name="toast">
-      <div v-if="toast" class="toast">{{ toast }}</div>
-    </Transition>
+    <Teleport to="body"><div v-if="showEditor" class="modal-backdrop" @mousedown.self="showEditor = false"><div class="modal wide"><div class="modal-head"><h2>{{ editingId ? '修改凭证' : '新建记账凭证' }}</h2><button class="icon-btn" @click="showEditor = false"><Icon name="x" /></button></div><div class="modal-body"><div class="editor-meta"><label>日期<input v-model="form.voucher_date" type="date" /></label><label>摘要<input v-model="form.summary" placeholder="凭证摘要" /></label></div><div v-for="(line, index) in form.lines" :key="index" class="entry-line"><select v-model="line.account_code"><option value="">选择科目</option><option v-for="account in accounts" :value="account.code">{{ account.code }} {{ account.name }}</option></select><input v-model="line.summary" placeholder="分录摘要" /><input v-model.number="line.debit" type="number" step="0.01" placeholder="借方" /><input v-model.number="line.credit" type="number" step="0.01" placeholder="贷方" /><button class="icon-btn" @click="removeLine(index)"><Icon name="x" :size="14" /></button></div><button class="btn btn-sm" @click="addLine">+ 添加分录</button><div class="editor-footer"><label class="check"><input v-model="form.submit" type="checkbox" />保存后提交审核</label><span>借方 {{ form.lines.reduce((s, l) => s + Number(l.debit || 0), 0).toFixed(2) }} · 贷方 {{ form.lines.reduce((s, l) => s + Number(l.credit || 0), 0).toFixed(2) }}</span></div></div><div class="modal-foot"><button class="btn" @click="showEditor = false">取消</button><button class="btn btn-primary" :disabled="saving" @click="saveVoucher">保存凭证</button></div></div></div></Teleport>
+    <Teleport to="body"><div v-if="detail" class="modal-backdrop" @mousedown.self="detail = null"><div class="modal wide"><div class="modal-head"><div><h2>{{ detail.voucher_no }}</h2><p class="muted">{{ detail.voucher_date }} · <span class="chip" :class="statusTones[detail.status]">{{ statusLabels[detail.status] }}</span></p></div><button class="icon-btn" @click="detail = null"><Icon name="x" /></button></div><div class="detail-actions"><button v-if="['draft', 'rejected'].includes(detail.status) && detail.source_type === 'manual'" class="btn btn-sm" @click="openEditor(detail)">修改</button><button v-if="['draft', 'rejected'].includes(detail.status)" class="btn btn-sm" @click="voucherAction('submit')">提交审核</button><button v-if="detail.status === 'reviewed'" class="btn btn-sm btn-primary" @click="voucherAction('post')">确认过账</button></div><div class="voucher-lines"><div v-for="line in detail.lines" :key="line.id"><span><b>{{ line.account_code }} {{ line.account_name }}</b><small>{{ line.summary }}</small></span><span class="num">{{ line.debit ? money(line.debit) : '' }}</span><span class="num">{{ line.credit ? money(line.credit) : '' }}</span></div></div><div v-if="detail.status === 'pending_review'" class="review-panel"><label>审核意见<textarea v-model="reviewComment" rows="3" placeholder="通过可留空；驳回必须填写原因" /></label><div><button class="btn" @click="review(false)">驳回</button><button class="btn btn-primary" @click="review(true)">审核通过</button></div></div><p v-if="detail.review_comment" class="review-comment">审核意见：{{ detail.review_comment }}</p><div class="voucher-attachments"><AttachmentPanel :resource-type="'finance_voucher'" :resource-id="detail.id" title="凭证附件" category="voucher" /></div><div class="modal-foot record-actions"><button v-if="['draft', 'rejected'].includes(detail.status) && detail.source_type === 'manual'" class="btn btn-danger danger-zone" @click="deleteVoucher"><Icon name="trash" :size="13" />删除草稿</button><span v-else class="danger-zone muted">过账与业务来源凭证保留证据，只能按财务流程纠错</span><button class="btn" @click="detail = null">关闭</button></div></div></div></Teleport>
+    <Teleport to="body"><div v-if="showCash" class="modal-backdrop"><div class="modal"><div class="modal-head"><h2>登记收付款</h2><button class="icon-btn" @click="showCash = false"><Icon name="x" /></button></div><div class="modal-body cash-form"><label>资金账户<select v-model="cashForm.cash_account_id"><option v-for="account in cashAccounts" :value="account.id">{{ account.name }}</option></select></label><label>对方科目<select v-model="cashForm.offset_account_id"><option value="">请选择</option><option v-for="account in accounts" :value="account.id">{{ account.code }} {{ account.name }}</option></select></label><label>方向<select v-model="cashForm.direction"><option value="in">收款</option><option value="out">付款</option></select></label><label>金额<input v-model.number="cashForm.amount" type="number" min="0.01" /></label><label>业务日期<input v-model="cashForm.business_date" type="date" /></label><label>往来单位<input v-model="cashForm.counterparty" /></label><label class="full">摘要<input v-model="cashForm.summary" /></label><label class="full">银行流水号<input v-model="cashForm.reference_no" /></label></div><div class="modal-foot"><button class="btn" @click="showCash = false">取消</button><button class="btn btn-primary" :disabled="saving" @click="createCash">确认并生成待审核凭证</button></div></div></div></Teleport>
+    <Teleport to="body"><div v-if="masterModal" class="modal-backdrop" @mousedown.self="masterModal = false"><div class="modal wide master-modal"><div class="modal-head"><h2>财务主数据设置</h2><button class="icon-btn" @click="masterModal = false"><Icon name="x" /></button></div><div class="tabs master-tabs"><button :class="{ active: masterTab === 'sets' }" @click="masterTab = 'sets'; masterType = ''">账套</button><button :class="{ active: masterTab === 'accounts' }" @click="masterTab = 'accounts'; masterType = ''">会计科目</button><button :class="{ active: masterTab === 'cash' }" @click="masterTab = 'cash'; masterType = ''">资金账户</button></div><div class="modal-body"><div v-if="!masterType" class="master-list"><template v-if="masterTab === 'sets'"><button v-for="row in accountSets" :key="row.id" @click="editMaster('sets', row)"><span><b>{{ row.name }}</b><small>{{ row.code }} · {{ row.currency }} · 每年 {{ row.fiscal_year_start_month }} 月起始</small></span><i class="chip" :class="row.is_current ? 'chip-accent' : row.is_active ? 'chip-success' : 'chip-neutral'">{{ row.is_current ? '当前账套' : row.is_active ? '已启用' : '已停用' }}</i><Icon name="edit" :size="14" /></button></template><template v-else-if="masterTab === 'accounts'"><button v-for="row in masterAccounts" :key="row.id" @click="editMaster('accounts', row)"><span><b>{{ row.code }} · {{ row.name }}</b><small>{{ row.category }} · {{ row.direction === 'debit' ? '借方' : '贷方' }}</small></span><i class="chip" :class="row.is_active ? 'chip-success' : 'chip-neutral'">{{ row.is_active ? '启用' : '停用' }}</i><Icon name="edit" :size="14" /></button></template><template v-else><button v-for="row in masterCashAccounts" :key="row.id" @click="editMaster('cash', row)"><span><b>{{ row.name }}</b><small>{{ row.currency || 'CNY' }} · 账面 {{ money(row.book_balance) }}</small></span><i class="chip" :class="row.is_active !== false ? 'chip-success' : 'chip-neutral'">{{ row.is_active !== false ? '启用' : '停用' }}</i><Icon name="edit" :size="14" /></button></template></div><div v-else class="master-form"><template v-if="masterType === 'sets'"><label>账套名称<input v-model="setForm.name" /></label><div class="two"><label>币种<input v-model="setForm.currency" /></label><label>年度起始月<input v-model.number="setForm.fiscal_year_start_month" type="number" min="1" max="12" /></label></div><label>凭证前缀<input v-model="setForm.voucher_prefix" /></label><label class="check"><input v-model="setForm.is_active" type="checkbox" :disabled="setForm.is_current" />启用账套</label><p class="muted">已有凭证后，币种和会计年度口径由服务端锁定；当前账套不能停用。</p></template><template v-else-if="masterType === 'accounts'"><div class="two"><label>科目编码<input v-model="accountForm.code" /></label><label>科目名称<input v-model="accountForm.name" /></label></div><div class="two"><label>类别<select v-model="accountForm.category"><option value="asset">资产</option><option value="liability">负债</option><option value="equity">权益</option><option value="income">收入</option><option value="expense">费用</option></select></label><label>余额方向<select v-model="accountForm.direction"><option value="debit">借方</option><option value="credit">贷方</option></select></label></div><label class="check"><input v-model="accountForm.is_active" type="checkbox" />启用科目</label><p class="muted">已被凭证使用的科目只能改名或停用，不会改变历史分录。</p></template><template v-else><label>账户名称<input v-model="cashAccountForm.name" /></label><label>关联会计科目<select v-model="cashAccountForm.account_id"><option v-for="account in masterAccounts" :key="account.id" :value="account.id">{{ account.code }} · {{ account.name }}</option></select></label><div class="two"><label>币种<input v-model="cashAccountForm.currency" /></label><label>期初余额<input v-model.number="cashAccountForm.opening_balance" type="number" step="0.01" /></label></div><label class="check"><input v-model="cashAccountForm.is_active" type="checkbox" />启用资金账户</label><p class="muted">有流水或收款后，关联科目、币种和期初余额不可改写。</p></template></div></div><div v-if="masterType" class="modal-foot record-actions"><button v-if="masterType === 'sets' && !setForm.is_current" class="btn danger-zone" @click="activateSet">切换为当前账套</button><span v-else class="danger-zone" /><button class="btn" @click="masterType = ''">返回列表</button><button class="btn btn-primary" :disabled="saving" @click="saveMaster">保存设置</button></div></div></div></Teleport>
+    <Transition name="toast"><div v-if="toast" class="toast">{{ toast }}</div></Transition>
   </div>
 </template>
 
 <style scoped>
-.alert {
-  margin-bottom: var(--space-4);
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--danger-soft);
-  color: var(--danger);
-  font-size: var(--text-sm);
-}
-
-.stats {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-4);
-  margin-bottom: var(--space-4);
-}
-
-.stat {
-  padding: var(--space-4) var(--space-5);
-}
-
-.stat-label {
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-}
-
-.stat-value {
-  font-size: 24px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  margin: 4px 0 2px;
-}
-
-.stat-hint {
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-}
-
-.tabs {
-  display: flex;
-  gap: 4px;
-  margin-bottom: var(--space-4);
-}
-
-.tab {
-  height: 30px;
-  padding: 0 12px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
-
-.tab.active {
-  background: var(--accent-soft);
-  border-color: transparent;
-  color: var(--accent);
-}
-
-.table {
-  display: flex;
-  flex-direction: column;
-  overflow-x: auto;
-}
-
-.row {
-  display: grid;
-  grid-template-columns: 1.1fr 0.9fr 2fr 1fr 0.8fr;
-  gap: 12px;
-  align-items: center;
-  padding: 11px var(--space-5);
-  border-bottom: 1px solid var(--border-subtle);
-  text-align: left;
-}
-
-.row-head {
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  background: var(--bg-subtle);
-}
-
-.row-data {
-  width: 100%;
-  border: none;
-  background: transparent;
-}
-
-.row-data:hover {
-  background: var(--bg-hover);
-}
-
-.trial-row {
-  grid-template-columns: 2fr 1fr 1fr 1fr;
-  padding: 10px var(--space-5);
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: var(--text-sm);
-}
-
-.total-row {
-  font-weight: 650;
-  background: var(--bg-subtle);
-}
-
-.right {
-  text-align: right;
-}
-
-.strong {
-  font-weight: 650;
-}
-
-.account-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px var(--space-5);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.code {
-  width: 56px;
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-}
-
-.name {
-  flex: 1;
-  font-weight: 550;
-}
-
-.state {
-  padding: 56px 20px;
-  text-align: center;
-  color: var(--text-tertiary);
-  font-size: var(--text-sm);
-}
-
-.state-title {
-  font-weight: 600;
-  color: var(--text-primary);
-  font-size: var(--text-md);
-}
-
-.state-sub {
-  margin-top: 4px;
-}
-
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  background: var(--bg-overlay);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-}
-
-.modal {
-  width: min(480px, 100%);
-  background: var(--bg-surface);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-lg);
-  animation: pop-in var(--dur-base) var(--ease-standard);
-  max-height: 88vh;
-  display: flex;
-  flex-direction: column;
-}
-
-.modal.wide {
-  width: min(720px, 100%);
-}
-
-.modal-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: var(--space-4) var(--space-5);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.modal-head h2 {
-  margin: 0;
-  font-size: var(--text-lg);
-  font-weight: 650;
-}
-
-.modal-body {
-  padding: var(--space-5);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  overflow-y: auto;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-  flex: 1;
-}
-
-.field input {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
-  padding: 7px 10px;
-  font-size: var(--text-base);
-  color: var(--text-primary);
-}
-
-.field input:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.two {
-  display: flex;
-  gap: 12px;
-}
-
-.lines {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.line {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-
-.acc-select {
-  flex: 1.4;
-  min-width: 0;
-  height: 30px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
-  font-size: var(--text-sm);
-}
-
-.line-summary {
-  flex: 1.2;
-  min-width: 0;
-  height: 30px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 0 8px;
-  font-size: var(--text-sm);
-}
-
-.amt {
-  width: 84px;
-  height: 30px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 0 8px;
-  font-size: var(--text-sm);
-  text-align: right;
-}
-
-.balance-hint {
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.voucher-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--text-sm);
-}
-
-.voucher-table th,
-.voucher-table td {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--border-subtle);
-  text-align: left;
-}
-
-.voucher-table th {
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-}
-
-.voucher-table .right {
-  text-align: right;
-}
-
-.modal-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: var(--space-4) var(--space-5);
-  border-top: 1px solid var(--border-subtle);
-}
-
-.icon-btn {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-tertiary);
-  flex: none;
-}
-
-.icon-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.toast {
-  position: fixed;
-  left: 50%;
-  bottom: 28px;
-  transform: translateX(-50%);
-  padding: 9px 16px;
-  border-radius: var(--radius-full);
-  background: var(--text-primary);
-  color: var(--bg-surface);
-  font-size: var(--text-sm);
-  box-shadow: var(--shadow-lg);
-  z-index: 70;
-}
-
-.toast-enter-active,
-.toast-leave-active {
-  transition: opacity var(--dur-base) var(--ease-standard), transform var(--dur-base) var(--ease-standard);
-}
-
-.toast-enter-from,
-.toast-leave-to {
-  opacity: 0;
-  transform: translate(-50%, 6px);
-}
-
-@keyframes pop-in {
-  from {
-    transform: translateY(6px) scale(0.985);
-    opacity: 0;
-  }
-}
+.danger-zone{margin-right:auto}.btn-danger{border-color:var(--danger);background:var(--danger-soft);color:var(--danger)}.record-actions{position:sticky;bottom:0;background:var(--bg-surface)}.master-modal{max-height:88vh;overflow:auto}.master-tabs{padding:12px 20px 0}.master-list{display:flex;flex-direction:column}.master-list>button{display:flex;align-items:center;gap:12px;padding:12px 4px;border:0;border-bottom:1px solid var(--border-subtle);background:transparent;color:var(--text-primary);text-align:left}.master-list>button:hover{background:var(--bg-hover)}.master-list>button>span{flex:1;display:flex;flex-direction:column;gap:4px}.master-list small{color:var(--text-tertiary)}.master-form{display:flex;flex-direction:column;gap:13px}.master-form label{display:flex;flex-direction:column;gap:6px;color:var(--text-secondary);font-size:12px}.master-form input,.master-form select{min-height:36px;padding:7px 9px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-surface);color:var(--text-primary)}.master-form .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.master-form .check{flex-direction:row;align-items:center}.account-list>button{display:grid;grid-template-columns:100px 1fr 100px 70px;gap:15px;width:100%;padding:13px 18px;border:0;border-bottom:1px solid var(--border-subtle);background:transparent;color:var(--text-primary);text-align:left;align-items:center}.account-list>button:hover{background:var(--bg-hover)}.cash-card>.btn{margin-top:12px}
+.head-actions{display:flex;gap:8px}.stats-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:18px}.stat{padding:18px 20px;display:flex;flex-direction:column;gap:7px}.stat>span{color:var(--text-secondary);font-size:12px}.stat strong{font-size:25px;letter-spacing:-.035em}.stat small{color:var(--text-tertiary);font-size:11px}.toolbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}.tabs{display:flex;flex-wrap:wrap;gap:5px}.tabs button{padding:7px 13px;border:1px solid var(--border);border-radius:var(--radius-full);background:var(--bg-surface);color:var(--text-secondary)}.tabs button.active{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}.status-filter{height:32px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-surface);color:var(--text-primary)}.table-card{overflow:hidden}.table{display:grid;align-items:center;gap:16px;padding:13px 18px}.voucher-row{grid-template-columns:1fr .65fr 1.4fr .75fr .55fr}.cash-row{grid-template-columns:.65fr 1.5fr .45fr .7fr .8fr}.trial-row{grid-template-columns:1.5fr 1fr 1fr 1fr}.table-head{border-bottom:1px solid var(--border);background:var(--bg-subtle);color:var(--text-tertiary);font-size:11px}.table-row{width:100%;border:0;border-bottom:1px solid var(--border-subtle);background:transparent;color:var(--text-secondary);text-align:left;font-size:12px}.table-row:hover{background:var(--bg-hover)}.table-row>span{display:flex;flex-direction:column;gap:4px}.table-row small{color:var(--text-tertiary);font-size:10px}.strong{font-weight:650}.cash-layout{display:flex;flex-direction:column;gap:14px}.cash-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}.cash-card{padding:18px}.cash-card>div{display:flex;justify-content:space-between}.cash-card strong{display:block;margin:16px 0 6px;font-size:25px}.cash-card p{margin:0;color:var(--text-tertiary);font-size:11px}.period-layout{display:grid;grid-template-columns:360px 1fr;gap:16px}.period-form,.period-list{padding:22px}.period-form h2,.period-list h2{margin:0 0 8px;font-size:17px}.period-form p{color:var(--text-tertiary);font-size:12px;line-height:1.7}.period-form label{display:flex;flex-direction:column;gap:6px;margin:12px 0;color:var(--text-secondary);font-size:12px}.period-form input,.period-form select,.period-form textarea{padding:8px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-surface);color:var(--text-primary)}.period-form>div{display:flex;gap:8px}.period-list>div{display:grid;grid-template-columns:1fr auto;gap:5px;padding:12px 0;border-bottom:1px solid var(--border-subtle)}.period-list small{grid-column:1/-1;color:var(--text-tertiary)}.account-list>div{display:grid;grid-template-columns:100px 1fr 100px 70px;gap:15px;padding:13px 18px;border-bottom:1px solid var(--border-subtle);align-items:center}.account-list small{color:var(--text-tertiary)}.editor-meta{display:grid;grid-template-columns:180px 1fr;gap:12px;margin-bottom:16px}.editor-meta label,.review-panel label{display:flex;flex-direction:column;gap:6px;color:var(--text-secondary);font-size:12px}.editor-meta input,.entry-line input,.entry-line select,.review-panel textarea,.cash-form input,.cash-form select{min-height:36px;padding:7px 9px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-surface);color:var(--text-primary)}.entry-line{display:grid;grid-template-columns:1.2fr 1.2fr .65fr .65fr 30px;gap:8px;margin-bottom:8px}.editor-footer{display:flex;align-items:center;justify-content:space-between;margin-top:15px;color:var(--text-secondary);font-size:12px}.check{display:flex;align-items:center;gap:6px}.detail-actions{display:flex;gap:7px;padding:0 22px 15px}.voucher-lines{padding:0 22px}.voucher-lines>div{display:grid;grid-template-columns:1fr 130px 130px;gap:12px;padding:11px 0;border-bottom:1px solid var(--border-subtle)}.voucher-lines>div>span:first-child{display:flex;flex-direction:column;gap:4px}.voucher-lines small{color:var(--text-tertiary)}.review-panel{margin:18px 22px;padding:15px;border-radius:var(--radius-md);background:var(--bg-subtle)}.review-panel textarea{margin-bottom:10px}.review-panel>div{display:flex;justify-content:flex-end;gap:8px}.review-comment{margin:18px 22px;color:var(--warning)}.voucher-attachments{margin:0 22px 20px}.cash-form{display:grid;grid-template-columns:1fr 1fr;gap:13px}.cash-form label{display:flex;flex-direction:column;gap:6px;color:var(--text-secondary);font-size:12px}.cash-form .full{grid-column:1/-1}.state{padding:40px;text-align:center;color:var(--text-tertiary)}.alert{margin-bottom:14px;padding:10px 12px;border-radius:var(--radius-md);background:var(--danger-soft);color:var(--danger)}.muted{color:var(--text-tertiary)}.total{background:var(--bg-subtle);font-weight:650}.toast{position:fixed;z-index:100;bottom:25px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:var(--radius-full);background:var(--text-primary);color:var(--bg-surface)}@media(max-width:1100px){.stats-grid{grid-template-columns:repeat(2,1fr)}.period-layout{grid-template-columns:1fr}.voucher-row{grid-template-columns:1fr .7fr 1fr .6fr}.voucher-row>span:nth-child(3){display:none}}
 </style>

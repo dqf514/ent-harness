@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import secrets
-from datetime import datetime
+from datetime import timedelta
 
+import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +12,7 @@ from app.core.actor import Actor
 from app.core.errors import AppError, Forbidden
 from app.core.security import hash_password, verify_password
 from app.core.utils import utcnow
+from app.modules.iam.models import ClientHandoff, Department, Membership, User
 from app.modules.meeting import lk
 from app.modules.meeting.models import Meeting, MeetingInvitation, Recording
 
@@ -56,6 +59,8 @@ def _recording_out(r: Recording) -> dict:
 async def _can_access(db: AsyncSession, actor: Actor, meeting: Meeting) -> bool:
     if actor.is_system_admin or meeting.owner_id == actor.user_id:
         return True
+    if meeting.allow_guest:
+        return True
     if actor.can("meeting.manage", "read"):
         return True
     invited = (
@@ -88,12 +93,10 @@ async def _new_meeting_code(db: AsyncSession) -> str:
 
 async def list_meetings(db: AsyncSession, actor: Actor) -> dict:
     _require(actor, "meeting.join")
-    stmt = select(Meeting)
-    if not (actor.is_system_admin or actor.can("meeting.manage", "read")):
-        invited_ids = (
-            await db.execute(select(MeetingInvitation.meeting_id).where(MeetingInvitation.user_id == actor.user_id))
-        ).scalars().all()
-        stmt = stmt.where(or_(Meeting.owner_id == actor.user_id, Meeting.id.in_(list(invited_ids))))
+    invited_ids = (
+        await db.execute(select(MeetingInvitation.meeting_id).where(MeetingInvitation.user_id == actor.user_id))
+    ).scalars().all()
+    stmt = select(Meeting).where(or_(Meeting.owner_id == actor.user_id, Meeting.id.in_(list(invited_ids))))
     rows = (await db.execute(stmt.order_by(Meeting.created_at.desc()).limit(100))).scalars().all()
     return {"items": [_meeting_out(m) for m in rows]}
 
@@ -167,6 +170,86 @@ async def end_meeting(db: AsyncSession, actor: Actor, meeting_id: str) -> dict:
     return _meeting_out(meeting)
 
 
+def _sso_hash(ticket: str) -> str:
+    return hashlib.sha256(ticket.encode("utf-8")).hexdigest()
+
+
+async def issue_meeting_sso_ticket(db: AsyncSession, actor: Actor) -> dict:
+    _require(actor, "meeting.join")
+    from app.core.config import settings
+
+    if not settings.meeting_sso_service_key:
+        raise AppError("meeting_sso_not_configured", "会议统一身份服务尚未配置", 503)
+    now = utcnow()
+    active = (await db.execute(select(ClientHandoff).where(
+        ClientHandoff.user_id == actor.user_id, ClientHandoff.consumed_at.is_(None),
+    ))).scalars().all()
+    for row in active:
+        row.consumed_at = now
+    ticket = "ent_meeting_" + secrets.token_urlsafe(32)
+    db.add(ClientHandoff(user_id=actor.user_id, code_hash=_sso_hash(ticket), expires_at=now + timedelta(minutes=2)))
+    await db.commit()
+    return {"ticket": ticket, "entry_url": settings.meeting_room_entry_url}
+
+
+async def verify_meeting_sso_ticket(db: AsyncSession, ticket: str, api_key: str) -> tuple[int, dict, int]:
+    from app.core.config import settings
+
+    if not settings.meeting_sso_service_key or not secrets.compare_digest(api_key, settings.meeting_sso_service_key):
+        return 20025, {"code": 20025, "message": "统一身份服务鉴权失败"}, 401
+    row = (await db.execute(
+        select(ClientHandoff).where(ClientHandoff.code_hash == _sso_hash(ticket)).with_for_update()
+    )).scalar_one_or_none()
+    now = utcnow()
+    if row is None or row.consumed_at is not None or row.expires_at.replace(tzinfo=None) < now.replace(tzinfo=None):
+        return 20024, {"code": 20024, "message": "登录票据无效或已过期"}, 401
+    user = await db.get(User, row.user_id)
+    if user is None or not user.is_active:
+        return 20026, {"code": 20026, "message": "账号已停用"}, 403
+    row.consumed_at = now
+    membership = (await db.execute(select(Membership).where(Membership.user_id == user.id, Membership.is_primary.is_(True)))).scalar_one_or_none()
+    department = await db.get(Department, membership.department_id) if membership else None
+    await db.commit()
+    return 0, {
+        "code": 0,
+        "data": {
+            "username": user.username,
+            "name": user.display_name or user.username,
+            "email": user.email or "",
+            "deptName": department.name if department else "",
+        },
+    }, 200
+
+
+async def livekit_status(actor: Actor) -> dict:
+    _require(actor, "meeting.join")
+    configured = settings_livekit_ready()
+    reachable = False
+    message = "媒体服务已配置" if configured else "尚未配置 LiveKit 密钥"
+    if configured:
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(3.0, connect=2.0), trust_env=False) as client:
+                response = await client.get(settings_livekit_public_url().replace("ws://", "http://").replace("wss://", "https://"))
+            reachable = response.status_code < 500
+            if not reachable:
+                message = f"媒体服务返回 {response.status_code}"
+        except httpx.HTTPError as exc:
+            message = f"无法连接媒体服务：{exc}"
+    return {"configured": configured, "reachable": reachable, "url": settings_livekit_public_url(), "message": message}
+
+
+async def _ensure_livekit_available() -> None:
+    try:
+        from app.core.config import settings
+
+        async with httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=2.0), trust_env=False) as client:
+            response = await client.get(settings.livekit_url)
+        if response.status_code >= 500:
+            raise AppError("livekit_unavailable", f"会议媒体服务返回 {response.status_code}", 503)
+    except httpx.HTTPError as exc:
+        raise AppError("livekit_unavailable", f"会议媒体服务不可用，请确认 LiveKit 和 Redis 已启动：{exc}", 503) from exc
+
+
 async def join_meeting(db: AsyncSession, actor: Actor, meeting_id: str, password: str = "") -> dict:
     _require(actor, "meeting.join")
     meeting = await _ensure_access(db, actor, await db.get(Meeting, meeting_id))
@@ -174,13 +257,24 @@ async def join_meeting(db: AsyncSession, actor: Actor, meeting_id: str, password
         raise AppError("meeting_ended", "会议已结束", 400)
     if meeting.password_hash and not verify_password(password, meeting.password_hash):
         raise AppError("password_required", "会议密码错误或未填写", 403)
+    changed = False
     if meeting.status == "scheduled":
         meeting.status = "active"
+        changed = True
+    if meeting.owner_id != actor.user_id:
+        invited = (await db.execute(select(MeetingInvitation).where(
+            MeetingInvitation.meeting_id == meeting.id, MeetingInvitation.user_id == actor.user_id,
+        ))).first()
+        if invited is None:
+            db.add(MeetingInvitation(meeting_id=meeting.id, user_id=actor.user_id))
+            changed = True
+    if changed:
         await db.commit()
     role = "host" if meeting.owner_id == actor.user_id else "participant"
     token: str | None = None
     configured = bool(settings_livekit_ready())
     if configured:
+        await _ensure_livekit_available()
         try:
             token = await lk.issue_token_async(
                 identity=actor.user_id,
@@ -199,6 +293,13 @@ async def join_meeting(db: AsyncSession, actor: Actor, meeting_id: str, password
         "token": token,
         "livekit_configured": configured,
     }
+
+
+async def join_meeting_by_code(db: AsyncSession, actor: Actor, meeting_code: str, password: str = "") -> dict:
+    meeting = (await db.execute(select(Meeting).where(Meeting.meeting_code == meeting_code.strip()))).scalar_one_or_none()
+    if meeting is None:
+        raise AppError("not_found", "会议号不存在，请检查后重试", 404)
+    return await join_meeting(db, actor, meeting.id, password)
 
 
 def settings_livekit_ready() -> bool:

@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import { api, ApiError, type SetupStatus } from '../api/client'
 import Icon from '../components/Icon.vue'
 import { useSessionStore } from '../stores/session'
+import { setTimeZone, TIME_ZONES } from '../utils/datetime'
 
 interface DepartmentForm { name: string }
 interface UserForm { username: string; display_name: string; email: string; password: string; send_invite: boolean }
@@ -17,7 +18,7 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const message = ref('')
-const company = ref({ name: '', code: '', app_name: 'Ent Harness', public_base_url: '', display_name: '', email: '', new_password: '' })
+const company = ref({ name: '', code: '', app_name: 'WorkSpace', public_base_url: '', display_name: '', email: '', new_password: '', timezone: 'Asia/Shanghai' })
 const smtp = ref({ host: '', port: 587, security: 'starttls', username: '', password: '', from_email: '', from_name: '' })
 const testRecipient = ref('')
 const departments = ref<DepartmentForm[]>([{ name: '总部' }])
@@ -33,7 +34,7 @@ const steps = [
 ]
 const canContinue = computed(() => status.value?.is_admin !== false)
 const summary = computed(() => status.value)
-const appName = computed(() => company.value.app_name || 'Ent Harness')
+const appName = computed(() => company.value.app_name || 'WorkSpace')
 
 function fieldError(exc: unknown): void {
   error.value = exc instanceof ApiError ? exc.message : '操作失败，请稍后重试'
@@ -49,6 +50,7 @@ async function load(): Promise<void> {
     company.value.code = result.company.code
     company.value.app_name = result.company.app_name
     company.value.public_base_url = result.company.public_base_url
+    company.value.timezone = result.company.timezone || 'Asia/Shanghai'
     company.value.display_name = session.actor?.display_name || ''
     testRecipient.value = session.actor?.username || ''
     if (result.account_set) {
@@ -87,6 +89,7 @@ async function saveCompany(): Promise<void> {
       method: 'POST', body: JSON.stringify(company.value),
     })
     status.value = result.status
+    setTimeZone(company.value.timezone)
     message.value = '企业信息已保存'
     step.value = 2
   } catch (exc) {
@@ -250,6 +253,7 @@ onMounted(load)
               <label class="field"><span>企业名称 *</span><input v-model="company.name" placeholder="例如：远山科技有限公司" /></label>
               <label class="field"><span>企业编码</span><input v-model="company.code" placeholder="例如：YS" /></label>
               <label class="field"><span>系统名称</span><input v-model="company.app_name" placeholder="例如：远山协同" /></label>
+              <label class="field"><span>企业时区</span><select v-model="company.timezone"><option v-for="zone in TIME_ZONES" :key="zone.value" :value="zone.value">{{ zone.label }}</option></select></label>
               <label class="field full"><span>可用域名 *</span><input v-model="company.public_base_url" placeholder="https://ent.example.com" /></label>
               <label class="field"><span>管理员显示名</span><input v-model="company.display_name" /></label>
               <label class="field"><span>管理员邮箱</span><input v-model="company.email" type="email" placeholder="owner@example.com" /></label>

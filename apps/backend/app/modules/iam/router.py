@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.actor import Actor, LEVEL_RANK
@@ -17,14 +17,11 @@ from app.modules.iam.captcha import issue_captcha, verify_captcha
 from app.modules.iam.deps import get_actor, require
 from app.modules.iam.email_verification import confirm_password_reset, request_password_reset
 from app.modules.iam.models import (
-    Company,
-    Department,
-    Membership,
     Role,
     User,
     UserRole,
 )
-from app.modules.iam.service import authenticate, build_actor, change_password as change_user_password
+from app.modules.iam.service import authenticate, build_actor, change_password as change_user_password, reset_user_password
 
 router = APIRouter(tags=["iam"])
 
@@ -41,6 +38,10 @@ class LoginRequest(BaseModel):
 class PasswordChangeRequest(BaseModel):
     current_password: str
     new_password: str = Field(min_length=8, max_length=128)
+
+
+class PasswordResetByAdminRequest(BaseModel):
+    new_password: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class PasswordResetRequest(BaseModel):
@@ -79,6 +80,13 @@ class RolePayload(BaseModel):
     name: str
     description: str = ""
     levels: dict[str, str] = Field(default_factory=dict)
+
+
+class UserTagPayload(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    description: str = Field(default="", max_length=512)
+    is_active: bool = True
+    member_ids: list[str] = Field(default_factory=list, max_length=500)
 
 
 def _role_out(role: Role) -> dict:
@@ -134,7 +142,7 @@ async def login(payload: LoginRequest, db: Annotated[AsyncSession, Depends(get_d
     if actor is None:
         raise AppError("invalid_credentials", "用户不存在或已停用", 401)
     return {
-        "access_token": create_access_token(user.id, ttl_minutes=60 * 24 * 30 if payload.remember_me else None),
+        "access_token": create_access_token(user.id, ttl_minutes=60 * 24 * 30 if payload.remember_me else None, session_version=user.session_version),
         "token_type": "bearer",
         "remember_me": payload.remember_me,
         "actor": actor.to_dict(),
@@ -170,6 +178,18 @@ async def password_reset_confirm(
 @router.get("/auth/me")
 async def me(actor: Annotated[Actor, Depends(get_actor)]) -> dict:
     return {"actor": actor.to_dict()}
+
+
+@router.post("/auth/sso/verify")
+async def verify_meeting_sso(
+    payload: dict,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    x_api_key: str = Header(default="", alias="X-API-Key"),
+) -> JSONResponse:
+    from app.modules.meeting.service import verify_meeting_sso_ticket
+
+    _status, body, http_status = await verify_meeting_sso_ticket(db, str(payload.get("ticket") or ""), x_api_key)
+    return JSONResponse(body, status_code=http_status)
 
 
 @router.get("/iam/roles")
@@ -241,6 +261,11 @@ async def delete_role(
     ).scalars().all()
     if assignments:
         raise AppError("role_in_use", "角色仍有用户绑定，请先解绑", 400)
+    from app.modules.workflow.assignees import reference_count
+
+    references = await reference_count(db, "role", role.id)
+    if references:
+        raise AppError("role_in_use", f"仍有 {references} 个流程模板引用该角色，请先移除流程中的角色来源", 409)
     await db.delete(role)
     await db.commit()
     return {"deleted": True}
@@ -250,6 +275,50 @@ def _validate_levels(levels: dict[str, str]) -> None:
     for key, value in levels.items():
         if value not in LEVEL_RANK:
             raise AppError("validation_error", f"无效的权限级别：{key}={value}", 422)
+
+
+@router.get("/iam/user-tags")
+async def list_user_tags(
+    actor: Annotated[Actor, Depends(require("iam.users", "read"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    from app.modules.iam.tag_service import list_tags
+
+    return await list_tags(db, actor)
+
+
+@router.post("/iam/user-tags")
+async def create_user_tag(
+    payload: UserTagPayload,
+    actor: Annotated[Actor, Depends(require("iam.users", "edit"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    from app.modules.iam.tag_service import create_tag
+
+    return await create_tag(db, actor, payload.model_dump())
+
+
+@router.put("/iam/user-tags/{tag_id}")
+async def update_user_tag(
+    tag_id: str,
+    payload: UserTagPayload,
+    actor: Annotated[Actor, Depends(require("iam.users", "edit"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    from app.modules.iam.tag_service import update_tag
+
+    return await update_tag(db, actor, tag_id, payload.model_dump())
+
+
+@router.delete("/iam/user-tags/{tag_id}")
+async def delete_user_tag(
+    tag_id: str,
+    actor: Annotated[Actor, Depends(require("iam.users", "edit"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    from app.modules.iam.tag_service import delete_tag
+
+    return await delete_tag(db, actor, tag_id)
 
 
 @router.get("/iam/users")
@@ -292,6 +361,12 @@ async def create_user(
     ).scalar_one_or_none()
     if exists is not None:
         raise AppError("user_exists", "用户名已存在", 409)
+    if payload.email:
+        email_exists = (
+            await db.execute(select(User).where(func.lower(User.email) == payload.email.lower()))
+        ).first()
+        if email_exists:
+            raise AppError("email_exists", "邮箱已被其他用户使用", 409)
     user = User(
         username=payload.username,
         display_name=payload.display_name or payload.username,
@@ -324,6 +399,12 @@ async def update_user(
     if payload.display_name is not None:
         user.display_name = payload.display_name
     if payload.email is not None:
+        if payload.email:
+            email_exists = (
+                await db.execute(select(User).where(func.lower(User.email) == payload.email.lower(), User.id != user.id))
+            ).first()
+            if email_exists:
+                raise AppError("email_exists", "邮箱已被其他用户使用", 409)
         user.email = payload.email
     if payload.job_title is not None:
         user.job_title = payload.job_title
@@ -333,6 +414,16 @@ async def update_user(
         user.is_active = payload.is_active
     await db.commit()
     return {"updated": True}
+
+
+@router.post("/iam/users/{user_id}/password-reset")
+async def reset_password_by_admin(
+    user_id: str,
+    payload: PasswordResetByAdminRequest,
+    actor: Annotated[Actor, Depends(get_actor)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    return await reset_user_password(db, actor, user_id, payload.new_password)
 
 
 @router.post("/iam/users/{user_id}/roles")

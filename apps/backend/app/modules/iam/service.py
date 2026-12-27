@@ -9,12 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.actor import Actor, max_level
 from app.core.config import settings
-from app.core.errors import AppError
+from app.core.errors import AppError, Forbidden
 from app.core.security import hash_password, verify_password
 from app.core.utils import utcnow
 from app.modules.iam.models import (
     Company,
+    ClientHandoff,
     Department,
+    EmailVerificationCode,
     Membership,
     PersonalToken,
     Role,
@@ -43,11 +45,72 @@ async def change_password(db: AsyncSession, user_id: str, current_password: str,
     await db.commit()
 
 
+async def reset_user_password(db: AsyncSession, actor: Actor, user_id: str, new_password: str | None = None) -> dict:
+    """系统管理员为其他用户签发一次性临时密码，并撤销旧会话与凭证。"""
+    if not actor.is_system_admin:
+        raise Forbidden("iam.users.reset_password")
+    if user_id == actor.user_id:
+        raise AppError("cannot_reset_self", "请通过个人菜单修改自己的密码", 400)
+    user = await db.get(User, user_id)
+    if user is None:
+        raise AppError("not_found", "用户不存在", 404)
+    if not user.is_active:
+        raise AppError("user_inactive", "已停用账号不能重置密码", 409)
+    generated = new_password is None
+    password = f"Ws{secrets.token_urlsafe(12)}A7" if generated else str(new_password)
+    validate_new_password(password)
+    now = utcnow()
+    was_must_change = user.must_change_password
+    user.password_hash = hash_password(password)
+    user.must_change_password = True
+    user.password_changed_at = now
+    user.session_version += 1
+
+    personal_tokens = (await db.execute(select(PersonalToken).where(
+        PersonalToken.user_id == user.id, PersonalToken.revoked_at.is_(None),
+    ))).scalars().all()
+    for token in personal_tokens:
+        token.revoked_at = now
+    handoffs = (await db.execute(select(ClientHandoff).where(
+        ClientHandoff.user_id == user.id, ClientHandoff.consumed_at.is_(None),
+    ))).scalars().all()
+    for handoff in handoffs:
+        handoff.consumed_at = now
+    verification_codes = (await db.execute(select(EmailVerificationCode).where(
+        EmailVerificationCode.user_id == user.id, EmailVerificationCode.consumed_at.is_(None),
+    ))).scalars().all()
+    for code in verification_codes:
+        code.consumed_at = now
+
+    from app.modules.platform.audit import record_audit
+
+    await record_audit(
+        db, actor, "iam.user.password_reset", "iam_user", user.id, user.display_name or user.username,
+        before={"must_change_password": was_must_change},
+        after={
+            "must_change_password": True,
+            "session_version_incremented": True,
+            "revoked_personal_tokens": len(personal_tokens),
+            "revoked_client_handoffs": len(handoffs),
+            "revoked_verification_codes": len(verification_codes),
+        },
+    )
+    await db.commit()
+    return {
+        "reset": True,
+        "generated": generated,
+        "temporary_password": password if generated else None,
+        "must_change_password": True,
+        "revoked_personal_tokens": len(personal_tokens),
+    }
+
+
 async def authenticate(db: AsyncSession, username: str, password: str, login_mode: str = "username") -> User | None:
     if login_mode == "email":
-        user = (
-            await db.execute(select(User).where(func.lower(User.email) == username.lower()))
-        ).scalar_one_or_none()
+        users = (
+            await db.execute(select(User).where(func.lower(User.email) == username.lower()).limit(2))
+        ).scalars().all()
+        user = users[0] if len(users) == 1 else None
     else:
         user = (
             await db.execute(select(User).where(User.username == username))
@@ -111,6 +174,7 @@ async def build_actor(db: AsyncSession, user_id: str) -> Actor | None:
         role_codes=frozenset(role_codes),
         permissions=permissions,
         must_change_password=user.must_change_password,
+        session_version=user.session_version,
     )
 
 
@@ -175,6 +239,39 @@ async def _ensure_operational_roles(db: AsyncSession) -> None:
             "ai.gateway": "edit", "ai.models": "owner", "ai.providers": "owner", "ai.quota": "owner",
             "ai.usage": "owner", "agent.chat": "edit", "agent.tools": "owner", "agent.approve": "owner",
         }),
+        ("cashier", "出纳", "办理收付款、资金流水与销售收款", {
+            "finance.cash": "edit", "finance.vouchers": "read", "finance.reports": "read",
+            "sales.receipts": "edit", "sales.invoices": "read", "crm.customer": "read", "agent.chat": "edit",
+        }),
+        ("accountant", "会计", "审核、过账、报表与期间结账", {
+            "finance.vouchers": "owner", "finance.review": "owner", "finance.post": "owner",
+            "finance.reports": "read", "finance.period": "edit", "finance.cash": "read",
+            "sales.invoices": "owner", "sales.receipts": "read", "agent.chat": "edit",
+        }),
+        ("internal_auditor", "内审", "只读检查审计证据、流程与财务业务", {
+            "platform.audit": "read", "finance.vouchers": "read", "finance.reports": "read",
+            "finance.cash": "read", "workflow.monitor": "read", "people.employees": "read",
+            "sales.contracts": "read", "sales.invoices": "read", "sales.receipts": "read", "crm.customer": "read",
+        }),
+        ("hr_specialist", "人事专员", "维护员工档案、合同与日常入转调", {
+            "people.employees": "edit", "people.contracts": "edit", "iam.org": "read", "agent.chat": "edit",
+        }),
+        ("customer_service", "客服专员", "处理客户跟进、服务任务与合同执行查询", {
+            "crm.customer": "read", "crm.task": "edit", "sales.contracts": "read", "kb.knowledge": "read", "agent.chat": "edit",
+        }),
+        ("salesperson", "销售专员", "负责客户、商机、合同制单与执行跟进", {
+            "crm.customer": "edit", "crm.opportunity": "edit", "crm.task": "edit", "sales.contracts": "edit",
+            "sales.invoices": "read", "sales.receipts": "read", "kb.knowledge": "read", "agent.chat": "edit",
+        }),
+        ("sales_director", "销售总监", "管理销售团队、合同与经营分析", {
+            "crm.customer": "owner", "crm.opportunity": "owner", "crm.task": "owner",
+            "sales.contracts": "owner", "sales.invoices": "read", "sales.receipts": "read", "reports.executive": "read", "agent.chat": "edit",
+        }),
+        ("executive", "总经理", "查看企业经营、现金流、组织与风险报告", {
+            "reports.executive": "read", "crm.customer": "read", "finance.reports": "read", "finance.cash": "read",
+            "sales.contracts": "read", "sales.invoices": "read", "sales.receipts": "read", "people.employees": "read",
+            "workflow.monitor": "read", "platform.audit": "read", "agent.chat": "edit",
+        }),
     )
     existing = set((await db.execute(select(Role.code).where(Role.code.in_([item[0] for item in templates])))).scalars().all())
     for code, name, description, levels in templates:
@@ -189,13 +286,23 @@ async def seed_defaults(db: AsyncSession) -> None:
         await db.execute(select(User).where(User.username == "admin"))
     ).scalar_one_or_none()
     if existing is not None:
-        # 存量库回填：普通成员角色补齐新模块权限
-        member_role = (await db.execute(select(Role).where(Role.code == "member"))).scalar_one_or_none()
-        if member_role is not None:
-            levels = dict(member_role.levels or {})
-            levels.setdefault("chat.use", "edit")
-            levels.setdefault("ai.gateway", "edit")
-            member_role.levels = levels
+        # 存量库幂等回填新权限，不覆盖企业自行提高或降低过的其他权限。
+        additions = {
+            "member": {"chat.use": "edit", "ai.gateway": "edit", "mail.personal": "edit"},
+            "finance_manager": {
+                "finance.review": "owner", "finance.post": "owner", "finance.period": "owner", "finance.cash": "owner",
+            },
+            "accountant": {"sales.invoices": "owner"},
+            "hr_manager": {"people.contracts": "owner", "people.offboard": "owner", "iam.org": "owner"},
+            "crm_manager": {"sales.contracts": "owner", "sales.invoices": "read", "sales.receipts": "read", "reports.executive": "read"},
+        }
+        for code, permissions in additions.items():
+            role = (await db.execute(select(Role).where(Role.code == code))).scalar_one_or_none()
+            if role is not None:
+                levels = dict(role.levels or {})
+                for key, level in permissions.items():
+                    levels.setdefault(key, level)
+                role.levels = levels
         await db.commit()
         return
 
@@ -216,6 +323,7 @@ async def seed_defaults(db: AsyncSession) -> None:
             "kb.knowledge": "read",
             "agent.chat": "edit",
             "meeting.join": "read",
+            "mail.personal": "edit",
             "chat.use": "edit",
             "ai.gateway": "edit",
         },
@@ -244,13 +352,16 @@ async def seed_defaults(db: AsyncSession) -> None:
             code="finance_manager",
             name="财务主管",
             description="管理财务模块与报表",
-            levels={"finance.vouchers": "owner", "finance.reports": "read", "agent.chat": "edit"},
+            levels={
+                "finance.vouchers": "owner", "finance.review": "owner", "finance.post": "owner",
+                "finance.reports": "read", "finance.period": "owner", "finance.cash": "owner", "agent.chat": "edit",
+            },
         ),
         Role(
             code="hr_manager",
             name="人事主管",
             description="管理组织与人员",
-            levels={"people.employees": "owner", "iam.org": "read", "agent.chat": "edit"},
+            levels={"people.employees": "owner", "people.contracts": "owner", "people.offboard": "owner", "iam.org": "owner", "agent.chat": "edit"},
         ),
     ]
     db.add_all([system_admin_role, member_role, *extra_roles])
@@ -297,6 +408,6 @@ async def seed_defaults(db: AsyncSession) -> None:
         "setup_completed": False,
         "company_id": company.id,
         "company_name": company.name,
-        "app_name": "Ent Harness",
+        "app_name": "WorkSpace",
         "public_base_url": "",
     })

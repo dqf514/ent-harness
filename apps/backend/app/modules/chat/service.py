@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import logging
+
 from datetime import datetime
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.actor import Actor
-from app.core.errors import AppError, Forbidden
+from app.core.errors import AppError
 from app.core.realtime import hub
 from app.core.utils import utcnow
 from app.modules.chat.models import ChatMessage, Conversation, ConversationMember
 from app.modules.chat.schemas import GroupCreate, GroupUpdate, MessageCreate, MessageUpdate
 from app.modules.iam.models import User
+
+logger = logging.getLogger("ent.chat.knowledge")
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -183,7 +187,7 @@ async def list_users(db: AsyncSession, actor: Actor, q: str = "") -> dict:
 
 async def list_conversations(db: AsyncSession, actor: Actor, q: str = "") -> dict:
     member_rows = (
-        await db.execute(select(ConversationMember).where(ConversationMember.user_id == actor.user_id))
+        await db.execute(select(ConversationMember).where(ConversationMember.user_id == actor.user_id, ConversationMember.hidden_at.is_(None)))
     ).scalars().all()
     if not member_rows:
         return {"items": []}
@@ -211,6 +215,18 @@ async def get_conversation(db: AsyncSession, actor: Actor, conv_id: str) -> dict
     return await _conversation_out(db, conv, actor, member)
 
 
+async def hide_conversation(db: AsyncSession, actor: Actor, conv_id: str) -> dict:
+    member = await _require_member(db, conv_id, actor)
+    now = utcnow()
+    member.hidden_at = now
+    member.last_read_at = now
+    from app.modules.platform.audit import record_audit
+
+    await record_audit(db, actor, "chat.conversation.hide", "chat_conversation", conv_id, context={"scope": "current_user"})
+    await db.commit()
+    return {"hidden": True}
+
+
 async def get_or_create_direct(db: AsyncSession, actor: Actor, other_user_id: str) -> dict:
     if other_user_id == actor.user_id:
         raise AppError("validation_error", "不能与自己发起单聊", 422)
@@ -235,6 +251,9 @@ async def get_or_create_direct(db: AsyncSession, actor: Actor, other_user_id: st
         await db.refresh(conv)
     member = await _member_row(db, conv.id, actor.user_id)
     assert member is not None
+    if member.hidden_at is not None:
+        member.hidden_at = None
+        await db.commit()
     out = await _conversation_out(db, conv, actor, member)
     await hub.send_to_users([actor.user_id, other_user_id], {"type": "chat.conversation", "conversation_id": conv.id})
     return out
@@ -316,7 +335,7 @@ async def add_members(db: AsyncSession, actor: Actor, conv_id: str, user_ids: li
 
 
 async def remove_member(db: AsyncSession, actor: Actor, conv_id: str, user_id: str) -> dict:
-    member = await _require_member(db, conv_id, actor)
+    await _require_member(db, conv_id, actor)
     conv = await db.get(Conversation, conv_id)
     assert conv is not None
     if conv.type != "group":
@@ -347,6 +366,8 @@ async def remove_member(db: AsyncSession, actor: Actor, conv_id: str, user_id: s
         new_owner.role = "owner"
     await db.commit()
     await hub.send_to_users([*[m.user_id for m in remaining], user_id], {"type": "chat.conversation", "conversation_id": conv_id})
+    if leaving:
+        return {"left": True, "conversation_id": conv_id}
     return await get_conversation(db, actor, conv_id)
 
 
@@ -432,8 +453,25 @@ async def send_message(db: AsyncSession, actor: Actor, conv_id: str, payload: Me
     conv.last_message_at = message.created_at
     conv.last_message_preview = _preview(content_type, content, payload.attachments)
     member.last_read_at = message.created_at
+    members = (await db.execute(select(ConversationMember).where(ConversationMember.conversation_id == conv_id))).scalars().all()
+    for other_member in members:
+        other_member.hidden_at = None
     await db.commit()
     await db.refresh(message)
+
+    from app.modules.kb.chat_ingest import ingest_chat_file
+
+    for attachment in payload.attachments or []:
+        if not attachment.get("stored"):
+            continue
+        try:
+            await ingest_chat_file(
+                db, actor, stored_name=str(attachment["stored"]), original_name=str(attachment.get("name") or "document"),
+                content_type=str(attachment.get("mime") or "application/octet-stream"), conversation_id=conv.id,
+                conversation_title=conv.name or "私聊", message_id=message.id,
+            )
+        except Exception:  # noqa: BLE001 — 入库失败不影响消息送达
+            logger.exception("内部聊天附件自动入库失败（message=%s）", message.id)
 
     members = (
         await db.execute(select(ConversationMember).where(ConversationMember.conversation_id == conv_id))

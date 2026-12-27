@@ -12,8 +12,12 @@ MODULE = ModuleSpec(
     router=router,
     permissions=(
         PermissionDef("finance.vouchers", "记账凭证"),
+        PermissionDef("finance.review", "凭证审核"),
+        PermissionDef("finance.post", "凭证过账"),
         PermissionDef("finance.reports", "财务报表"),
         PermissionDef("finance.settings", "财务设置"),
+        PermissionDef("finance.period", "会计期间与结账"),
+        PermissionDef("finance.cash", "出纳与资金账户"),
     ),
     tools=TOOLS,
 )

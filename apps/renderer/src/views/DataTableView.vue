@@ -2,8 +2,11 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { api, ApiError } from '../api/client'
+import AttachmentPanel from '../components/AttachmentPanel.vue'
 import Icon from '../components/Icon.vue'
+import { copyText, type ContextMenuItem } from '../utils/contextMenu'
 import { useSessionStore } from '../stores/session'
+import { setOperationStatus } from '../stores/status'
 
 interface DataField {
   key: string
@@ -47,6 +50,7 @@ const search = ref('')
 
 const tableModal = ref(false)
 const recordModal = ref(false)
+const attachmentRecordId = ref('')
 const editingRecordId = ref('')
 const tableForm = ref({ name: '', description: '', fields: [] as DataField[] })
 const recordForm = ref<Record<string, any>>({})
@@ -76,6 +80,7 @@ const fieldTypes = [
 
 function notify(message: string): void {
   toast.value = message
+  setOperationStatus(message, 'success')
   window.setTimeout(() => (toast.value = ''), 2400)
 }
 
@@ -236,15 +241,31 @@ async function saveRecord(): Promise<void> {
   }
 }
 
+function recordMenu(record: DataRecord): ContextMenuItem[] {
+  return [
+    { id: 'attachments', label: '记录附件', icon: 'paperclip', action: () => { attachmentRecordId.value = record.id } },
+    { id: 'copy', label: '复制记录 ID', icon: 'copy', action: () => copyText(record.id) },
+    ...(canEditRecords.value ? [
+      { id: 'edit', label: '编辑记录', icon: 'edit', action: () => openRecordModal(record) },
+    ] : []),
+  ]
+}
 async function deleteRecord(record: DataRecord): Promise<void> {
   if (!current.value || !window.confirm('确定删除这条记录吗？')) return
   try {
     await api(`/data-tables/${current.value.id}/records/${record.id}`, { method: 'DELETE' })
     notify('记录已删除')
+    recordModal.value = false
+    editingRecordId.value = ''
     await selectTable(current.value.id)
   } catch (exc) {
     error.value = exc instanceof ApiError ? exc.message : '删除失败'
   }
+}
+
+async function deleteEditingRecord(): Promise<void> {
+  const record = records.value.find(item => item.id === editingRecordId.value)
+  if (record) await deleteRecord(record)
 }
 
 function displayValue(value: unknown, field: DataField): string {
@@ -301,7 +322,6 @@ onMounted(loadTables)
             </div>
             <div class="detail-actions">
               <button v-if="canEditSchema" class="btn btn-sm" @click="openTableModal"><Icon name="edit" :size="14" />编辑结构</button>
-              <button v-if="canEditSchema" class="btn btn-sm danger" @click="deleteTable"><Icon name="trash" :size="14" />删除表</button>
               <button v-if="canEditRecords" class="btn btn-primary btn-sm" @click="openRecordModal()"><Icon name="plus" :size="14" />新增记录</button>
             </div>
           </div>
@@ -330,16 +350,16 @@ onMounted(loadTables)
                   <tr>
                     <th v-for="field in current.fields" :key="field.key">{{ field.label }}<span v-if="field.required" class="required">*</span></th>
                     <th>创建时间</th>
-                    <th v-if="canEditRecords" class="action-col">操作</th>
+                    <th class="action-col">操作</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="record in records" :key="record.id">
+                  <tr v-for="record in records" :key="record.id" v-contextmenu="recordMenu(record)">
                     <td v-for="field in current.fields" :key="field.key">{{ displayValue(record.data[field.key], field) }}</td>
                     <td class="muted">{{ record.created_at?.slice(0, 16).replace('T', ' ') }}</td>
-                    <td v-if="canEditRecords" class="record-actions">
-                      <button class="icon-btn small" title="编辑" @click="openRecordModal(record)"><Icon name="edit" :size="14" /></button>
-                      <button class="icon-btn small danger-hover" title="删除" @click="deleteRecord(record)"><Icon name="trash" :size="14" /></button>
+                    <td class="record-actions">
+                      <button class="icon-btn small" title="附件" @click="attachmentRecordId = record.id"><Icon name="paperclip" :size="14" /></button>
+                      <button v-if="canEditRecords" class="icon-btn small" title="编辑" @click="openRecordModal(record)"><Icon name="edit" :size="14" /></button>
                     </td>
                   </tr>
                 </tbody>
@@ -391,7 +411,8 @@ onMounted(loadTables)
               </div>
             </div>
           </div>
-          <div class="modal-foot">
+          <div class="modal-foot record-modal-actions">
+            <button v-if="current" class="btn btn-danger danger-zone" @click="deleteTable"><Icon name="trash" :size="13" />删除数据表</button>
             <button class="btn" @click="tableModal = false">取消</button>
             <button class="btn btn-primary" :disabled="saving || !tableForm.name.trim()" @click="saveTable">保存结构</button>
           </div>
@@ -419,7 +440,8 @@ onMounted(loadTables)
             </label>
             <div v-if="!current.fields.length" class="state">请先保存至少一个字段，再录入记录</div>
           </div>
-          <div class="modal-foot">
+          <div class="modal-foot record-modal-actions">
+            <button v-if="editingRecordId" class="btn btn-danger danger-zone" @click="deleteEditingRecord"><Icon name="trash" :size="13" />删除记录</button>
             <button class="btn" @click="recordModal = false">取消</button>
             <button class="btn btn-primary" :disabled="saving || !current.fields.length" @click="saveRecord">保存记录</button>
           </div>
@@ -427,11 +449,15 @@ onMounted(loadTables)
       </div>
     </Teleport>
 
+    <Teleport to="body"><div v-if="attachmentRecordId" class="modal-backdrop" @mousedown.self="attachmentRecordId = ''"><div class="modal wide"><div class="modal-head"><h2>记录附件</h2><button class="icon-btn" @click="attachmentRecordId = ''"><Icon name="x" /></button></div><div class="modal-body"><AttachmentPanel :resource-type="'data_record'" :resource-id="attachmentRecordId" title="数据记录附件" category="data_record" /></div></div></div></Teleport>
     <Transition name="toast"><div v-if="toast" class="toast">{{ toast }}</div></Transition>
   </div>
 </template>
 
 <style scoped>
+.record-modal-actions { position: sticky; bottom: 0; background: var(--bg-surface); }
+.danger-zone { margin-right: auto; }
+.btn-danger { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
 .data-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 16px; align-items: start; }
 .table-list { padding: 8px; }
 .table-search { display: flex; align-items: center; gap: 7px; padding: 4px 8px 12px; color: var(--text-tertiary); }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Depends
@@ -16,7 +17,7 @@ from app.core.crypto import decrypt_secret, encrypt_secret, mask_secret
 from app.core.db import get_db
 from app.core.errors import AppError, Forbidden
 from app.modules.ai.models import AIModel, AIProvider, AIQuota, AIUsageEvent
-from app.modules.ai.service import check_quota, record_usage
+from app.modules.ai.service import check_quota, quota_exceeded_error, record_usage
 from app.modules.iam.deps import get_actor
 from app.modules.iam.models import User
 
@@ -32,6 +33,12 @@ class ProviderPayload(BaseModel):
     enabled: bool = True
 
 
+class ProviderDiscoveryPayload(BaseModel):
+    provider_id: str | None = None
+    base_url: str = ""
+    api_key: str = ""
+
+
 class ModelPayload(BaseModel):
     provider_id: str | None = None
     model_id: str | None = None
@@ -42,6 +49,7 @@ class ModelPayload(BaseModel):
     output_price: float = 0.0
     enabled: bool = True
     is_default: bool = False
+    supports_vision: bool = False
 
 
 class QuotaPayload(BaseModel):
@@ -81,6 +89,7 @@ def _model_out(m: AIModel, provider_name: str = "") -> dict:
         "output_price": m.output_price,
         "enabled": m.enabled,
         "is_default": m.is_default,
+        "supports_vision": m.supports_vision,
     }
 
 
@@ -179,6 +188,76 @@ async def delete_provider(
     return {"deleted": True}
 
 
+@router.post("/ai/providers/discover")
+async def discover_provider_models(
+    payload: ProviderDiscoveryPayload,
+    actor: Actor = Depends(get_actor),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    if not actor.can("ai.providers", "edit"):
+        raise Forbidden("ai.providers")
+    base_url = payload.base_url.strip().rstrip("/")
+    api_key = payload.api_key
+    if payload.provider_id:
+        provider = await db.get(AIProvider, payload.provider_id)
+        if provider is None:
+            raise AppError("not_found", "供应商不存在", 404)
+        base_url = base_url or provider.base_url
+        if not api_key and provider.api_key_enc:
+            api_key = decrypt_secret(provider.api_key_enc)
+    parsed = urlparse(base_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        raise AppError("validation_error", "Base URL 必须是有效的 HTTP / HTTPS 地址，且不能包含账号、查询参数或锚点", 422)
+    try:
+        def safe_error(value) -> str:
+            text = str(value)[:300]
+            return text.replace(api_key, "***") if api_key else text
+
+        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0), trust_env=False) as client:
+            response = await client.get(
+                f"{base_url}/models",
+                headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+            )
+        if response.status_code >= 400:
+            raise AppError("provider_discovery_failed", f"模型清单请求失败（{response.status_code}）：{safe_error(response.text)}", 502)
+        data = response.json()
+    except AppError:
+        raise
+    except (httpx.HTTPError, ValueError) as exc:
+        raise AppError("provider_discovery_failed", f"无法读取模型清单：{safe_error(exc)}", 502) from exc
+    raw_items = data.get("data") if isinstance(data, dict) else data
+    if not isinstance(raw_items, list):
+        raise AppError("provider_discovery_failed", "供应商返回的模型清单格式不兼容", 502)
+    items = []
+    for item in raw_items[:500]:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        model_id = str(item["id"])
+        items.append({
+            "id": model_id,
+            "display_name": str(item.get("display_name") or item.get("name") or model_id),
+            "owned_by": str(item.get("owned_by") or ""),
+            "context_window": int(item.get("context_window") or item.get("context_length") or 0),
+        })
+    return {"items": items, "base_url": base_url}
+
+
+def _validate_capability(value: str) -> None:
+    if value not in ("chat", "agent", "embed", "rerank", "vision", "asr", "tts", "image"):
+        raise AppError("validation_error", "模型用途无效", 422)
+
+
+async def _clear_other_defaults(db: AsyncSession, provider_id: str, capability: str, exclude_id: str = "") -> None:
+    stmt = AIModel.__table__.update().where(
+        AIModel.provider_id == provider_id,
+        AIModel.capability == capability,
+        AIModel.is_default.is_(True),
+    )
+    if exclude_id:
+        stmt = stmt.where(AIModel.id != exclude_id)
+    await db.execute(stmt.values(is_default=False))
+
+
 @router.get("/ai/models")
 async def list_models(
     actor: Actor = Depends(get_actor),
@@ -207,6 +286,7 @@ async def create_model(
         raise Forbidden("ai.models")
     if not payload.provider_id or not payload.model_id:
         raise AppError("validation_error", "provider_id 与 model_id 必填", 422)
+    _validate_capability(payload.capability)
     provider = await db.get(AIProvider, payload.provider_id)
     if provider is None:
         raise AppError("not_found", "供应商不存在", 404)
@@ -220,7 +300,10 @@ async def create_model(
         output_price=payload.output_price,
         enabled=payload.enabled,
         is_default=payload.is_default,
+        supports_vision=payload.supports_vision or payload.capability == "vision",
     )
+    if payload.is_default:
+        await _clear_other_defaults(db, payload.provider_id, payload.capability)
     db.add(model)
     await db.commit()
     await db.refresh(model)
@@ -249,9 +332,15 @@ async def update_model(
         "output_price",
         "enabled",
         "is_default",
+        "supports_vision",
     ):
         if field in data and data[field] is not None:
             setattr(model, field, data[field])
+    if model.capability == "vision":
+        model.supports_vision = True
+    _validate_capability(model.capability)
+    if model.is_default:
+        await _clear_other_defaults(db, model.provider_id, model.capability, model.id)
     await db.commit()
     await db.refresh(model)
     provider = await db.get(AIProvider, model.provider_id)
@@ -505,7 +594,7 @@ async def chat_completions_gateway(
 
     decision = await check_quota(db, actor)
     if not decision.allowed:
-        raise AppError("ai_quota_exceeded", "AI 额度已用尽，请联系管理员", 429, {"reason": decision.reason})
+        raise quota_exceeded_error(decision)
 
     model_name = str(payload.get("model") or "")
     row = (

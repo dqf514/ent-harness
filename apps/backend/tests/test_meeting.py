@@ -57,6 +57,22 @@ async def test_meeting_lifecycle(client):
     assert ended.json()["status"] == "ended"
 
 
+async def test_join_by_code_and_related_history(client):
+    admin = await _login(client)
+    created = await client.post("/api/v1/meeting/meetings", json={"title": "快速会议", "allow_guest": True}, headers=_h(admin))
+    meeting = created.json()
+    demo = await _login(client, "demo", "demo1234")
+    before = await client.get("/api/v1/meeting/meetings", headers=_h(demo))
+    assert before.json()["items"] == []
+    joined = await client.post("/api/v1/meeting/join-code", json={"meeting_code": meeting["meeting_code"], "password": ""}, headers=_h(demo))
+    assert joined.status_code == 200, joined.text
+    assert joined.json()["role"] == "participant"
+    after = await client.get("/api/v1/meeting/meetings", headers=_h(demo))
+    assert [item["id"] for item in after.json()["items"]] == [meeting["id"]]
+    unknown = await client.post("/api/v1/meeting/join-code", json={"meeting_code": "000000000"}, headers=_h(demo))
+    assert unknown.status_code == 404
+
+
 def test_livekit_token_issuance(monkeypatch):
     from app.core.config import settings
     from app.modules.meeting import lk
@@ -74,3 +90,22 @@ async def test_meeting_requires_permission(client):
     demo = await _login(client, "demo", "demo1234")
     res = await client.post("/api/v1/meeting/meetings", json={"title": "x"}, headers=_h(demo))
     assert res.status_code == 403
+
+
+async def test_meeting_sso_ticket_is_single_use(client, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "meeting_sso_service_key", "test-meeting-sso-key")
+    admin = await _login(client)
+    issued = await client.get("/api/v1/meeting/sso/ticket", headers=_h(admin))
+    assert issued.status_code == 200, issued.text
+    ticket = issued.json()["ticket"]
+    denied = await client.post("/api/v1/auth/sso/verify", json={"ticket": ticket}, headers={"X-API-Key": "wrong"})
+    assert denied.status_code == 401
+    verified = await client.post("/api/v1/auth/sso/verify", json={"ticket": ticket}, headers={"X-API-Key": "test-meeting-sso-key"})
+    assert verified.status_code == 200
+    assert verified.json()["code"] == 0
+    assert verified.json()["data"]["username"] == "admin"
+    replay = await client.post("/api/v1/auth/sso/verify", json={"ticket": ticket}, headers={"X-API-Key": "test-meeting-sso-key"})
+    assert replay.status_code == 401
+    assert replay.json()["code"] == 20024

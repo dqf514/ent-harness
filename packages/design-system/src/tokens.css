@@ -32,12 +32,12 @@
   --space-10: 40px;
   --space-12: 48px;
 
-  /* Radius */
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
+  /* Radius — 小控件克制、卡片利落、窗口柔和 */
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 7px;
   --radius-lg: 12px;
-  --radius-xl: 16px;
+  --radius-xl: 18px;
   --radius-full: 999px;
 
   /* Surface — light */

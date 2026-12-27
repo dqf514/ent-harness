@@ -125,7 +125,7 @@ async function load(): Promise<void> {
   if (invStats.value.low_stock > 0) {
     list.push(`有 ${invStats.value.low_stock} 项物料低于安全库存，建议尽快补货。`)
   }
-  if (!list.length) list.push('今天暂无需要特别关注的异常，可以到 AI 工作台让助手汇总进展。')
+  if (!list.length) list.push('今天暂无需要特别关注的异常，可以到 AI 研究让助手汇总进展。')
   insights.value = list
   loading.value = false
 }

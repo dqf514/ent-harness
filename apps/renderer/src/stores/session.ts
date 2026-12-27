@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 
-import { api, getToken, setToken, type Actor, type LoginOptions, type LoginResult, type PlatformMeta } from '../api/client'
+import { api, ApiError, getToken, setToken, type Actor, type LoginOptions, type LoginResult, type PlatformMeta } from '../api/client'
+import { setTimeZone } from '../utils/datetime'
 
 interface SessionState {
   token: string | null
@@ -20,7 +21,7 @@ export const useSessionStore = defineStore('session', {
     isAuthenticated: (state): boolean => Boolean(state.token && state.actor),
     displayName: (state): string => state.actor?.display_name || state.actor?.username || '',
     initials: (state): string => {
-      const name = state.actor?.display_name || state.actor?.username || 'E'
+      const name = state.actor?.display_name || state.actor?.username || 'W'
       return name.trim().slice(0, 1).toUpperCase()
     },
   },
@@ -30,7 +31,10 @@ export const useSessionStore = defineStore('session', {
         method: 'POST',
         body: JSON.stringify({ username, password, ...options }),
       })
-      setToken(result.access_token, Boolean(options.remember_me))
+      await this.establish(result, Boolean(options.remember_me))
+    },
+    async establish(result: LoginResult, persistent = true): Promise<void> {
+      setToken(result.access_token, persistent)
       this.token = result.access_token
       this.actor = result.actor
       await this.loadMeta()
@@ -38,6 +42,7 @@ export const useSessionStore = defineStore('session', {
     async loadMeta(): Promise<void> {
       this.meta = await api<PlatformMeta>('/platform/meta')
       this.actor = this.meta.actor
+      if (this.meta.setup?.company.timezone) setTimeZone(this.meta.setup.company.timezone)
     },
     async restore(): Promise<void> {
       if (!getToken()) return
@@ -45,9 +50,9 @@ export const useSessionStore = defineStore('session', {
       try {
         await this.loadMeta()
         this.token = getToken()
-      } catch {
-        setToken(null)
-        this.token = null
+      } catch (exc) {
+        if (exc instanceof ApiError && exc.status === 401) setToken(null)
+        this.token = getToken()
         this.actor = null
         this.meta = null
       } finally {

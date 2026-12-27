@@ -7,7 +7,7 @@ import Icon from '../components/Icon.vue'
 
 const router = useRouter()
 const step = ref<'request' | 'confirm' | 'done'>('request')
-const appName = ref('Ent Harness')
+const appName = ref('WorkSpace')
 const email = ref('')
 const code = ref('')
 const newPassword = ref('')

@@ -22,6 +22,8 @@ class ToolSpec:
     permission: str
     approval: str = "auto"
     risk: str = "low"
+    module: str = ""
+    operation: str = "read"
     parameters: dict[str, Any] = field(default_factory=dict)
     handler: Callable[[Actor, dict], Awaitable[Any]] | None = None
 
@@ -33,5 +35,7 @@ class ToolSpec:
             "permission": self.permission,
             "approval": self.approval,
             "risk": self.risk,
+            "module": self.module,
+            "operation": self.operation,
             "parameters": self.parameters,
         }

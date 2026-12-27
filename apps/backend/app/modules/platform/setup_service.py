@@ -4,20 +4,21 @@ from __future__ import annotations
 import re
 import secrets
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.actor import Actor
 from app.core.errors import AppError, Forbidden
-from app.core.security import create_access_token, hash_password
-from app.core.settings_store import get_value, set_value, update_dict
+from app.core.security import hash_password
+from app.core.settings_store import get_value, update_dict
 from app.core.utils import utcnow
 from app.modules.finance.models import AccountSet
 from app.modules.finance.schemas import AccountSetCreate
 from app.modules.finance.service import activate_account_set, create_account_set, current_account_set, seed_defaults as seed_finance_defaults
 from app.modules.iam.models import Company, Department, Membership, Role, User, UserRole
-from app.modules.iam.service import build_actor, validate_new_password
+from app.modules.iam.service import validate_new_password
 from app.modules.platform.mailer import send_notification_email
 
 
@@ -33,6 +34,15 @@ def _validate_url(value: str) -> str:
         raise AppError("validation_error", "请填写完整的可用域名，例如 https://ent.example.com", 422)
     if parsed.query or parsed.fragment:
         raise AppError("validation_error", "域名不能包含查询参数或锚点", 422)
+    return value
+
+
+def _validate_timezone(value: str) -> str:
+    value = value or "Asia/Shanghai"
+    try:
+        ZoneInfo(value)
+    except ZoneInfoNotFoundError as exc:
+        raise AppError("validation_error", "企业时区设置无效", 422) from exc
     return value
 
 
@@ -61,8 +71,9 @@ async def setup_status(db: AsyncSession, actor: Actor) -> dict:
             "id": brand.get("company_id") or (companies[0].id if companies else None),
             "name": companies[0].name if companies else brand.get("company_name", ""),
             "code": companies[0].code if companies else "",
-            "app_name": brand.get("app_name", "Ent Harness"),
+            "app_name": brand.get("app_name", "WorkSpace"),
             "public_base_url": brand.get("public_base_url", ""),
+            "timezone": brand.get("timezone", "Asia/Shanghai"),
         },
         "smtp_configured": steps["smtp"],
         "department_count": departments,
@@ -84,6 +95,7 @@ async def save_company(db: AsyncSession, actor: Actor, payload: dict) -> dict:
         raise AppError("validation_error", "企业名称不能为空", 422)
     code = re.sub(r"[^A-Za-z0-9_-]", "", str(payload.get("code") or "").upper()) or "ENT"
     public_url = _validate_url(str(payload.get("public_base_url") or ""))
+    timezone = _validate_timezone(str(payload.get("timezone") or "Asia/Shanghai"))
     companies = (await db.execute(select(Company).order_by(Company.created_at))).scalars().all()
     company = companies[0] if companies else Company(code=code, name=name)
     company.name = name
@@ -102,6 +114,9 @@ async def save_company(db: AsyncSession, actor: Actor, payload: dict) -> dict:
         email = str(payload["email"]).strip()
         if "@" not in email:
             raise AppError("validation_error", "管理员邮箱格式不正确", 422)
+        email_owner = (await db.execute(select(User).where(func.lower(User.email) == email.lower(), User.id != admin_user.id))).first()
+        if email_owner:
+            raise AppError("email_exists", "管理员邮箱已被其他用户使用", 409)
         admin_user.email = email
     if payload.get("new_password"):
         password = str(payload["new_password"])
@@ -116,8 +131,9 @@ async def save_company(db: AsyncSession, actor: Actor, payload: dict) -> dict:
         {
             "company_id": company.id,
             "company_name": name,
-            "app_name": str(payload.get("app_name") or "Ent Harness").strip() or "Ent Harness",
+            "app_name": str(payload.get("app_name") or "WorkSpace").strip() or "WorkSpace",
             "public_base_url": public_url,
+            "timezone": timezone,
         },
     )
     await db.commit()
@@ -160,6 +176,10 @@ async def save_organization(db: AsyncSession, actor: Actor, payload: dict) -> di
         if email and "@" not in email:
             raise AppError("validation_error", f"用户 {username} 的邮箱格式不正确", 422)
         user = (await db.execute(select(User).where(User.username == username))).scalar_one_or_none()
+        if email:
+            email_owner = (await db.execute(select(User).where(func.lower(User.email) == email.lower()))).first()
+            if email_owner is not None and (user is None or email_owner.id != user.id):
+                raise AppError("email_exists", f"邮箱 {email} 已被其他用户使用", 409)
         generated_password = None
         if user is None:
             generated_password = str(item.get("password") or "") or secrets.token_urlsafe(10)
@@ -202,7 +222,7 @@ async def save_organization(db: AsyncSession, actor: Actor, payload: dict) -> di
                 await send_notification_email(
                     db,
                     item["email"],
-                    f"欢迎加入 {brand.get('app_name') or 'Ent Harness'}",
+                    f"欢迎加入 {brand.get('app_name') or 'WorkSpace'}",
                     f"{item['display_name']}，您好！\n\n管理员已为您创建账号：{item['username']}\n"
                     f"初始密码：{item['initial_password'] or '由管理员单独告知'}\n"
                     f"登录地址：{brand.get('public_base_url', '')}\n请登录后及时修改密码。",

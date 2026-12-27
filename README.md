@@ -1,16 +1,16 @@
-# Ent Harness
+# WorkSpace
 
 统一的企业平台（AI 原生）：**工作流 / 财务 / 物料 / 数据表 / CRM / 知识库 / AI 工作台 / 视频会议**，以 **dsh（DeepSeek Harness）** 为 Agent 内核，桌面客户端优先（Electron）。
 
 > 当前已落地：**P0 地基 + P1 业务模块（CRM / 知识库 / AI 工作台）+ P2 Agent（dsh ACP 桥接 / 统一 MCP / 审批 / 记忆）+ P3 会议（LiveKit 控制面）+ P4 流程 / 财务 / 物料 / 数据表**。
 >
-> 后端模块（`apps/backend/app/modules/`）：`iam` `platform` `workflow` `finance` `crm` `kb` `inventory` `datatable` `meeting` `ai` `agent`；前端应用：工作台、消息、流程、财务、物料、CRM、知识库、会议、AI 工作台、AI 管理、管理（角色权限矩阵 / 用户 / 组织）。
+> 后端模块（`apps/backend/app/modules/`）：`iam` `platform` `workflow` `reports` `people` `finance` `crm` `sales` `kb` `inventory` `datatable` `meeting` `ai` `agent`；前端应用：工作台、消息、经营报告、流程、销售经营、财务、人事、物料、CRM、知识库、会议、AI 工作台、AI 管理、管理（角色权限矩阵 / 用户 / 组织 / 审计）。
 
 ## 当前状态与边界
 
-当前版本是可运行、持续迭代的开发版，已完成企业初始化、统一权限、dsh Agent 工具链、即时聊天、组织、流程设计、基础 ERP、AI 治理和账号安全等主链路，并配有后端集成测试与浏览器回归脚本。**不应理解为所有企业功能已经开发完毕。**
+当前版本是可运行、持续迭代的开发版，已完成企业初始化、统一权限、dsh Agent 工具链、即时聊天、组织、流程版本快照、员工入转调离、销售合同/执行/开票/收款闭环、凭证审核与期间控制、出纳对账、经营报告、审计证据链和 AI 研究知识沉淀，并配有岗位场景集成测试与浏览器回归。**不应理解为所有企业功能或所有外部合规集成已经开发完毕。**
 
-仍需继续产品化的主要方向：人事模块与 ERP 业务深度、生产级备份恢复和运维监控、正式桌面安装包、移动端/小程序，以及按真实企业制度进行配置和验收。生产部署前必须更换默认密钥与开发凭据，配置 HTTPS、真实 SMTP 和数据库备份。
+仍需继续产品化的主要方向：税务与薪资等专门业务、银行/税局/电子签章集成、生产级备份恢复和运维监控、正式客户端代码签名，以及按真实企业制度进行配置和验收。移动端与小程序暂不纳入当前迭代。生产部署前必须更换默认密钥与开发凭据，配置 HTTPS、真实 SMTP 和数据库备份。岗位与内控边界详见[企业岗位、业务闭环与内控设计](docs/enterprise-controls.md)。
 
 ## 目录
 
@@ -18,7 +18,8 @@
 apps/
   backend/     FastAPI 模块化单体（唯一后端）
   renderer/    Vue 3 + TS 渲染层（Electron 与 Web 共用）
-  desktop/     Electron 桌面壳
+  website/     面向首次使用客户的品牌官网、注册与客户端下载
+  desktop/     Electron 桌面壳与 Windows 安装包配置
 packages/
   design-system/  Ent Design：设计 tokens 与基础样式
 dsh/           dsh 运行时与自研插件（阶段 2 接入）
@@ -81,6 +82,16 @@ ENT_RENDERER_URL=http://127.0.0.1:5173 \
   apps/desktop/node_modules/electron/dist/electron.exe apps/desktop
 ```
 
+### 官网与客户端发布
+
+```bash
+pnpm --filter @ent/website dev     # 官网开发入口：http://localhost:5174
+pnpm build:website                 # 构建官网
+pnpm build:client                  # 构建渲染层、Windows 安装包与下载清单
+```
+
+生产构建后由后端统一提供：官网 `/`、内部工作台 `/workspace/`、API `/api/v1`。官网支持首次企业注册、邮箱登录、Windows 客户端下载，以及通过一次性 `entharness://` 深链把当前网页身份安全带入客户端。详见[官网与桌面端发布](docs/website-and-desktop.md)。
+
 ### dsh Agent（阶段 2 已联调通过）
 
 需要 dsh 运行时（`@deepseek-ai/dsh`，`--profile acp`）与一个已注册的 chat 模型。启动后端时配置：
@@ -104,3 +115,7 @@ DSH_MCP_URL=http://127.0.0.1:8000/api/v1/mcp
 - [架构](docs/architecture.md)
 - [模块契约](docs/module-contract.md)
 - [设计系统](docs/design-system.md)
+- [官网与桌面端发布](docs/website-and-desktop.md)
+- [企业岗位、业务闭环与内控设计](docs/enterprise-controls.md)
+- [dsh 企业研究、HTML 报告与文件打开](docs/ai-research.md)
+- [企业文档、附件与 AI 内容治理](docs/content-governance.md)

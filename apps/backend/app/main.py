@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.routing import Route
 
 from app.core.config import settings
@@ -21,8 +23,19 @@ logger = logging.getLogger("ent")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.env != "dev" and (
+        settings.secret_key == "change-me-in-production-please-use-a-long-random-string"
+        or len(settings.secret_key) < 32
+    ):
+        raise RuntimeError("生产环境必须通过 SECRET_KEY 配置至少 32 位的独立随机密钥")
     await init_db()
     async with SessionLocal() as db:
+        from app.modules.agent.conversation_service import recover_interrupted_turns
+
+        await recover_interrupted_turns(db)
+        from app.modules.mail.service import recover_sync_states
+
+        await recover_sync_states(db)
         await seed_defaults(db)
         from app.modules.finance.service import seed_defaults as seed_finance_defaults
         from app.modules.ai.service import seed_defaults as seed_ai_defaults
@@ -30,7 +43,7 @@ async def lifespan(app: FastAPI):
         await seed_finance_defaults(db)
         await seed_ai_defaults(db)
         await db.commit()
-    logger.info("Ent Harness backend ready (env=%s)", settings.env)
+    logger.info("WorkSpace backend ready (env=%s)", settings.env)
     mcp = getattr(app.state, "mcp", None)
     try:
         if mcp is not None:
@@ -102,6 +115,15 @@ def create_app() -> FastAPI:
             {"code": "validation_error", "message": "请求参数不合法", "detail": exc.errors()},
             status_code=422,
         )
+
+    # 生产单入口：官网 `/`，内部工作台 `/workspace/`。目录不存在时保持纯 API 服务。
+    apps_dir = Path(__file__).resolve().parents[2]
+    renderer_dist = Path(settings.renderer_dist) if settings.renderer_dist else apps_dir / "renderer" / "dist"
+    website_dist = Path(settings.website_dist) if settings.website_dist else apps_dir / "website" / "dist"
+    if renderer_dist.is_dir():
+        app.mount("/workspace", StaticFiles(directory=renderer_dist, html=True), name="workspace")
+    if website_dist.is_dir():
+        app.mount("/", StaticFiles(directory=website_dist, html=True), name="website")
 
     return app
 

@@ -1,44 +1,51 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import Icon from '../components/Icon.vue'
+import PersonalProfileDialog from '../components/PersonalProfileDialog.vue'
 import { useSessionStore } from '../stores/session'
+import { preferencesState } from '../stores/preferences'
 
 const props = defineProps<{ title: string }>()
-const emit = defineEmits<{ (e: 'open-palette'): void; (e: 'toggle-agent'): void }>()
-
+const emit = defineEmits<{ 'open-palette': [] }>()
 const session = useSessionStore()
 const router = useRouter()
-const theme = ref<'light' | 'dark'>('light')
+const menuOpen = ref(false), profileOpen = ref(false)
+const accountRef = ref<HTMLElement | null>(null)
+const avatarUrl = computed(() => preferencesState.value.avatar)
 
-function applyTheme(): void {
-  document.documentElement.dataset.theme = theme.value
-  localStorage.setItem('ent.theme', theme.value)
+function openProfile(): void {
+  menuOpen.value = false
+  profileOpen.value = true
 }
-
-function toggleTheme(): void {
-  theme.value = theme.value === 'light' ? 'dark' : 'light'
-  applyTheme()
+function changePassword(): void {
+  menuOpen.value = false
+  void router.push('/password')
 }
-
-onMounted(() => {
-  const saved = localStorage.getItem('ent.theme') as 'light' | 'dark' | null
-  if (saved) theme.value = saved
-  else theme.value = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-  applyTheme()
-})
-
 function logout(): void {
+  menuOpen.value = false
   session.logout()
-  router.push('/login')
+  void router.push('/login')
 }
+function onPointerDown(event: PointerEvent): void {
+  if (!accountRef.value?.contains(event.target as Node)) menuOpen.value = false
+}
+function onKeydown(event: KeyboardEvent): void { if (event.key === 'Escape') menuOpen.value = false }
 
 watch(
   [() => props.title, () => session.meta?.app.name],
-  ([title, appName]) => { document.title = `${title} · ${appName || 'Ent Harness'}` },
+  ([title, appName]) => { document.title = `${title} · ${appName || 'WorkSpace'}` },
   { immediate: true },
 )
+onMounted(() => {
+  document.addEventListener('pointerdown', onPointerDown)
+  window.addEventListener('keydown', onKeydown)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onPointerDown)
+  window.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <template>
@@ -51,22 +58,23 @@ watch(
       <kbd class="kbd">Ctrl K</kbd>
     </button>
 
-    <div class="topbar-right">
-      <button class="icon-btn" title="切换主题" @click="toggleTheme">
-        <Icon :name="theme === 'dark' ? 'sun' : 'moon'" :size="17" />
-      </button>
-      <button class="icon-btn" title="AI 助手" @click="emit('toggle-agent')">
-        <Icon name="panel-right" :size="17" />
-      </button>
-      <button class="user" title="修改登录密码" @click="router.push('/password')">
-        <span class="avatar">{{ session.initials }}</span>
+    <div ref="accountRef" class="topbar-right">
+      <button class="user" title="个人账号" aria-haspopup="menu" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
+        <img v-if="avatarUrl" class="avatar avatar-image" :src="avatarUrl" alt="个人头像" />
+        <span v-else class="avatar">{{ session.initials }}</span>
         <span class="user-name">{{ session.displayName }}</span>
+        <Icon name="chevron-down" :size="12" />
       </button>
-      <button class="icon-btn" title="退出登录" @click="logout">
-        <Icon name="log-out" :size="16" />
-      </button>
+      <div v-if="menuOpen" class="account-menu" role="menu">
+        <div class="account-summary"><b>{{ session.displayName }}</b><span>@{{ session.actor?.username }}</span></div>
+        <button role="menuitem" @click="openProfile"><Icon name="users" :size="16" /><span><b>个人信息</b><small>联系方式、银行账号与角色</small></span></button>
+        <button role="menuitem" @click="changePassword"><Icon name="lock" :size="16" /><span><b>修改密码</b><small>更新当前账号的登录密码</small></span></button>
+        <div class="account-menu-separator" />
+        <button class="logout-item" role="menuitem" @click="logout"><Icon name="log-out" :size="16" /><span><b>退出登录</b></span></button>
+      </div>
     </div>
   </header>
+  <PersonalProfileDialog v-if="profileOpen" @close="profileOpen = false" />
 </template>
 
 <style scoped>
@@ -81,14 +89,7 @@ watch(
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
 }
-
-.topbar-title {
-  min-width: 96px;
-  font-size: var(--text-md);
-  font-weight: 600;
-  letter-spacing: -0.005em;
-}
-
+.topbar-title { min-width: 96px; font-size: var(--text-md); font-weight: 600; letter-spacing: -0.005em; }
 .search-pill {
   -webkit-app-region: no-drag;
   flex: 1;
@@ -105,80 +106,25 @@ watch(
   color: var(--text-tertiary);
   transition: border-color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard);
 }
-
-.search-pill:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-surface);
-}
-
-.search-text {
-  flex: 1;
-  text-align: left;
-  font-size: var(--text-sm);
-}
-
-.kbd {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  padding: 2px 6px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  color: var(--text-tertiary);
-}
-
-.topbar-right {
-  -webkit-app-region: no-drag;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.icon-btn {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-}
-
-.icon-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.user {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 8px 0 6px;
-  margin-left: 4px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-}
-
-.avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-full);
-  display: grid;
-  place-items: center;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--text-sm);
-  font-weight: 700;
-}
-
-.user-name {
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-  max-width: 96px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.search-pill:hover { border-color: var(--border-strong); background: var(--bg-surface); }
+.search-text { flex: 1; text-align: left; font-size: var(--text-sm); }
+.kbd { font-family: var(--font-mono); font-size: 10px; padding: 2px 6px; border-radius: var(--radius-xs); border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-tertiary); }
+.topbar-right { position: relative; -webkit-app-region: no-drag; display: flex; align-items: center; }
+.user { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 9px 0 5px; margin-left: 4px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-tertiary); }
+.user:hover,.user[aria-expanded="true"] { background: var(--bg-hover); color: var(--accent); }
+.avatar { width: 27px; height: 27px; border-radius: var(--radius-full); display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-size: var(--text-sm); font-weight: 700; }
+.avatar-image { object-fit: cover; }
+.user-name { max-width: 120px; overflow: hidden; color: var(--text-secondary); font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
+.account-menu { position: absolute; z-index: 90; top: 43px; right: 0; width: 246px; padding: 6px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-surface); box-shadow: var(--shadow-lg); }
+.account-summary { display: flex; flex-direction: column; gap: 4px; margin: 0 5px 5px; padding: 9px 9px 11px; border-bottom: 1px solid var(--border-subtle); }
+.account-summary b { font-size: 12px; }
+.account-summary span { color: var(--text-tertiary); font-size: 10px; }
+.account-menu > button { width: 100%; min-height: 48px; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); text-align: left; }
+.account-menu > button:hover,.account-menu > button:focus { outline: 0; background: var(--accent-soft); color: var(--accent); }
+.account-menu > button > span { display: flex; flex-direction: column; gap: 4px; }
+.account-menu > button b { font-size: 12px; font-weight: 550; }
+.account-menu > button small { color: var(--text-tertiary); font-size: 10px; }
+.account-menu > button.logout-item { min-height: 38px; color: var(--danger); }
+.account-menu > button.logout-item:hover { background: var(--danger-soft); }
+.account-menu-separator { height: 1px; margin: 5px 7px; background: var(--border-subtle); }
 </style>

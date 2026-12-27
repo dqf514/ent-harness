@@ -4,7 +4,7 @@ from app.core.actor import Actor
 from app.core.db import session_scope
 from app.core.tools import ToolSpec
 from app.modules.workflow import service
-from app.modules.workflow.schemas import DefinitionCreate, InstanceStart, TaskDecision
+from app.modules.workflow.schemas import InstanceStart, TaskDecision
 
 
 async def _list_definitions(actor: Actor, _args: dict) -> dict:

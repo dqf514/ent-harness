@@ -27,6 +27,7 @@ class Actor:
     role_codes: frozenset[str] = field(default_factory=frozenset)
     permissions: dict[str, str] = field(default_factory=dict)
     must_change_password: bool = False
+    session_version: int = 0
 
     def level(self, permission: str) -> str:
         if self.is_system_admin:

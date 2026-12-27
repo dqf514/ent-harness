@@ -11,6 +11,7 @@ from app.modules.crm.schemas import (
     CustomerUpdate,
     FollowUpCreate,
     OpportunityCreate,
+    OpportunityUpdate,
     TaskCreate,
     TaskUpdate,
 )
@@ -87,6 +88,25 @@ async def add_followup(
     return await service.add_followup(db, actor, customer_id, payload)
 
 
+@router.patch("/followups/{followup_id}")
+async def update_followup(
+    followup_id: str,
+    payload: FollowUpCreate,
+    actor: Actor = Depends(get_actor),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await service.update_followup(db, actor, followup_id, payload)
+
+
+@router.delete("/followups/{followup_id}")
+async def delete_followup(
+    followup_id: str,
+    actor: Actor = Depends(get_actor),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await service.delete_followup(db, actor, followup_id)
+
+
 @router.post("/customers/{customer_id}/opportunities")
 async def add_opportunity(
     customer_id: str,
@@ -95,6 +115,25 @@ async def add_opportunity(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     return await service.add_opportunity(db, actor, customer_id, payload)
+
+
+@router.patch("/opportunities/{opportunity_id}")
+async def update_opportunity(
+    opportunity_id: str,
+    payload: OpportunityUpdate,
+    actor: Actor = Depends(get_actor),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await service.update_opportunity(db, actor, opportunity_id, payload)
+
+
+@router.delete("/opportunities/{opportunity_id}")
+async def delete_opportunity(
+    opportunity_id: str,
+    actor: Actor = Depends(get_actor),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await service.delete_opportunity(db, actor, opportunity_id)
 
 
 @router.get("/tasks")
@@ -123,6 +162,15 @@ async def update_task(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     return await service.update_task(db, actor, task_id, payload)
+
+
+@router.delete("/tasks/{task_id}")
+async def delete_task(
+    task_id: str,
+    actor: Actor = Depends(get_actor),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await service.delete_task(db, actor, task_id)
 
 
 @router.get("/stats")

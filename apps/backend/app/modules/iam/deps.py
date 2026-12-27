@@ -38,6 +38,8 @@ async def get_actor(
     actor = await build_actor(db, payload["sub"])
     if actor is None:
         raise AppError("unauthorized", "用户不存在或已停用", 401)
+    if int(payload.get("sv", 0)) != actor.session_version:
+        raise AppError("session_revoked", "登录状态已失效，请使用新密码重新登录", 401)
     return actor
 
 

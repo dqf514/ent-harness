@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ent-backend"
 version = "0.1.0"
-description = "Ent Harness backend — modular monolith (FastAPI + SQLAlchemy 2 async)"
+description = "WorkSpace backend — modular monolith (FastAPI + SQLAlchemy 2 async)"
 requires-python = ">=3.13"
 dependencies = [
   "fastapi>=0.115",
@@ -24,6 +24,14 @@ dependencies = [
   "sse-starlette>=3,<4",
   "agent-client-protocol==0.12.*",
   "livekit-api>=1.0",
+  "pypdf>=5.0",
+  "python-docx>=1.1",
+  "openpyxl>=3.1",
+  "python-pptx>=1.0",
+  "Pillow>=11.0",
+  "pytesseract>=0.3.13",
+  "xlrd>=2.0",
+  "tzdata>=2025.1",
 ]
 
 [dependency-groups]

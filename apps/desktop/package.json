@@ -1,14 +1,21 @@
 {
   "name": "@ent/desktop",
   "private": true,
-  "version": "0.1.0",
-  "description": "Ent Harness desktop shell (Electron)",
+  "version": "0.6.4",
+  "description": "WorkSpace desktop shell (Electron)",
+  "author": "WorkSpace contributors",
   "main": "main.cjs",
   "scripts": {
     "dev": "electron .",
-    "start": "electron ."
+    "start": "electron .",
+    "build": "electron-builder --config electron-builder.yml",
+    "build:win": "electron-builder --config electron-builder.yml --win nsis --x64"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
   },
   "devDependencies": {
-    "electron": "^35.7.5"
+    "electron": "^35.7.5",
+    "electron-builder": "^25.1.8"
   }
 }

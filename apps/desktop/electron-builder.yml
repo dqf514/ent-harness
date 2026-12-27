@@ -1,0 +1,44 @@
+appId: com.entharness.desktop
+productName: WorkSpace
+copyright: Copyright © 2026 WorkSpace
+directories:
+  output: release
+  buildResources: build
+files:
+  - main.cjs
+  - preload.cjs
+  - updater.cjs
+  - server-config.cjs
+  - file-open.cjs
+  - preferences.cjs
+  - tray.cjs
+  - package.json
+extraResources:
+  - from: ../renderer/dist
+    to: renderer
+asar: true
+npmRebuild: false
+compression: normal
+artifactName: workspace-${version}-${os}-${arch}.${ext}
+publish:
+  - provider: generic
+    url: http://127.0.0.1:8000/api/v1/public/client-updates
+protocols:
+  - name: WorkSpace
+    schemes:
+      - entharness
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: WorkSpace
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false

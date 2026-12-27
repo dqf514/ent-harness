@@ -80,7 +80,7 @@ def _send_sync(config: dict, recipient: str | None, subject: str, body: str) -> 
         if recipient:
             message = EmailMessage()
             message["Subject"] = subject
-            message["From"] = f"{config.get('from_name') or 'Ent Harness'} <{config.get('from_email')}>"
+            message["From"] = f"{config.get('from_name') or 'WorkSpace'} <{config.get('from_email')}>"
             message["To"] = recipient
             message.set_content(body, subtype="plain", charset="utf-8")
             server.send_message(message)
@@ -95,13 +95,13 @@ async def _branded_config(db: AsyncSession) -> tuple[dict, dict]:
     config = dict(await get_value(db, "smtp", {}))
     brand = await get_value(db, "brand", {})
     if not config.get("from_name"):
-        config["from_name"] = brand.get("app_name") or "Ent Harness"
+        config["from_name"] = brand.get("app_name") or "WorkSpace"
     return config, brand
 
 
 async def test_smtp(db: AsyncSession, recipient: str | None = None) -> dict:
     config, brand = await _branded_config(db)
-    app_name = brand.get("app_name") or "Ent Harness"
+    app_name = brand.get("app_name") or "WorkSpace"
     recipient = recipient or config.get("from_email") or None
     try:
         await asyncio.to_thread(

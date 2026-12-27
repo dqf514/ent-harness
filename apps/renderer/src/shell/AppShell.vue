@@ -5,12 +5,20 @@ import { useRoute } from 'vue-router'
 import { findApp } from '../apps'
 import AgentPanel from './AgentPanel.vue'
 import AppRail from './AppRail.vue'
+import StatusBar from './StatusBar.vue'
+import DesktopTitleBar from './DesktopTitleBar.vue'
 import CommandPalette from './CommandPalette.vue'
 import TopBar from './TopBar.vue'
+import UpdateCenter from '../components/UpdateCenter.vue'
+import PreferencesDialog from '../components/PreferencesDialog.vue'
+import { loadPreferences } from '../stores/preferences'
 
 const route = useRoute()
-const agentOpen = ref(true)
+const agentOpen = ref(false)
 const paletteOpen = ref(false)
+const updateOpen = ref(false)
+const preferencesOpen = ref(false)
+const preferencesTab = ref('general')
 
 const title = computed(() => {
   if (route.meta.title && route.name !== 'app') return route.meta.title as string
@@ -19,7 +27,11 @@ const title = computed(() => {
 })
 
 function onKeydown(event: KeyboardEvent): void {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+  if ((event.metaKey || event.ctrlKey) && event.key === ',') {
+    event.preventDefault()
+    preferencesTab.value = 'general'
+    preferencesOpen.value = true
+  } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault()
     paletteOpen.value = !paletteOpen.value
   } else if (event.key === 'Escape') {
@@ -27,30 +39,53 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+function onOpenUpdates(): void { updateOpen.value = true }
+
+onMounted(() => {
+  void loadPreferences()
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('ent:open-updates', onOpenUpdates)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('ent:open-updates', onOpenUpdates)
+})
 </script>
 
 <template>
-  <div class="shell">
-    <AppRail :agent-open="agentOpen" @toggle-agent="agentOpen = !agentOpen" @open-palette="paletteOpen = true" />
-    <div class="shell-main">
-      <TopBar :title="title" @open-palette="paletteOpen = true" @toggle-agent="agentOpen = !agentOpen" />
-      <div class="shell-body">
-        <main class="shell-content">
-          <router-view />
-        </main>
-        <AgentPanel v-if="agentOpen" @close="agentOpen = false" />
+  <div class="desktop-frame">
+    <DesktopTitleBar @open-preferences="preferencesTab = $event; preferencesOpen = true" />
+    <div class="shell">
+      <AppRail />
+      <div class="shell-main">
+        <TopBar :title="title" @open-palette="paletteOpen = true" />
+        <div class="shell-body">
+          <main class="shell-content">
+            <router-view />
+          </main>
+          <AgentPanel v-if="agentOpen" @close="agentOpen = false" />
+        </div>
+        <StatusBar :title="title" :agent-open="agentOpen" @toggle-agent="agentOpen = !agentOpen" />
       </div>
+      <CommandPalette v-if="paletteOpen" @close="paletteOpen = false" />
+      <UpdateCenter v-if="updateOpen" @close="updateOpen = false" />
+      <PreferencesDialog v-if="preferencesOpen" :initial-tab="preferencesTab" @close="preferencesOpen = false" />
     </div>
-    <CommandPalette v-if="paletteOpen" @close="paletteOpen = false" />
   </div>
 </template>
 
 <style scoped>
+.desktop-frame {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
 .shell {
   display: flex;
-  height: 100vh;
+  flex: 1;
+  min-height: 0;
   overflow: hidden;
   background: var(--bg-canvas);
 }

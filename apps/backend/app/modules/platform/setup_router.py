@@ -17,7 +17,7 @@ router = APIRouter(tags=["platform-setup"])
 class CompanySetupPayload(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     code: str = ""
-    app_name: str = "Ent Harness"
+    app_name: str = "WorkSpace"
     public_base_url: str
     display_name: str = ""
     email: str = ""

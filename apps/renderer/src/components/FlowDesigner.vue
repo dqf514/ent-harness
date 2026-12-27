@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { api, ApiError } from '../api/client'
+import AssigneeSelector from './AssigneeSelector.vue'
+import FormSchemaEditor from './FormSchemaEditor.vue'
 import Icon from './Icon.vue'
 import { useSessionStore } from '../stores/session'
 
@@ -11,6 +13,7 @@ interface NodeConfig {
   title?: string
   apv_rel?: string
   assignee_ids?: string[]
+  assignee_rules?: Array<{ type: 'user' | 'role' | 'tag' | 'initiator'; id?: string }>
   branches?: Array<{ priority: number; expr: { field: string; op: string; value: unknown }; target: string }>
   default_target?: string
   [key: string]: unknown
@@ -34,7 +37,13 @@ interface FormField {
   label: string
   type: string
   required?: boolean
+  width?: number
   options?: string[]
+  data_source?: any
+  expression?: string
+  fields?: FormField[]
+  content?: string
+  accept?: string
 }
 
 interface Definition {
@@ -46,15 +55,16 @@ interface Definition {
   version: number
   graph: { nodes?: FlowNode[]; edges?: FlowEdge[] }
   form_schema?: FormField[]
+  settings?: Record<string, any>
   created_at: string | null
   updated_at: string | null
 }
 
 interface UserItem {
   id: string
-  username: string
-  display_name: string
-  is_active: boolean
+  display_name?: string
+  name?: string
+  member_count?: number
 }
 
 interface HistoryEntry {
@@ -70,12 +80,14 @@ interface Point {
 const emit = defineEmits<{ saved: [definition: Definition] }>()
 const session = useSessionStore()
 const definitions = ref<Definition[]>([])
-const users = ref<UserItem[]>([])
+const assigneeOptions = ref<{ users: UserItem[]; roles: UserItem[]; tags: UserItem[] }>({ users: [], roles: [], tags: [] })
 const current = ref<Definition | null>(null)
+const creatingNew = ref(false)
 const nodes = ref<FlowNode[]>([])
 const edges = ref<FlowEdge[]>([])
 const meta = ref({ name: '', description: '', category: '通用' })
 const formFields = ref<FormField[]>([])
+const definitionSettings = ref<Record<string, any>>({})
 const selectedIds = ref<string[]>([])
 const selectedEdgeIndex = ref(-1)
 const original = ref('')
@@ -101,7 +113,6 @@ const clipboard = ref<HistoryEntry | null>(null)
 const historyPast = ref<HistoryEntry[]>([])
 const historyFuture = ref<HistoryEntry[]>([])
 const formModal = ref(false)
-const formDraft = ref<FormField>({ key: '', label: '', type: 'text', required: false, options: [] })
 let resizeObserver: ResizeObserver | null = null
 let idSequence = 0
 
@@ -212,6 +223,7 @@ function serialize() {
     category: meta.value.category,
     graph: { nodes: nodes.value, edges: edges.value },
     form_schema: clone(formFields.value),
+    settings: clone(definitionSettings.value),
   }
 }
 
@@ -234,9 +246,11 @@ function snapPoint(point: Point): Point {
 }
 
 function newDefinition(): void {
+  creatingNew.value = true
   current.value = null
   meta.value = { name: '新流程模板', description: '', category: '通用' }
-  formFields.value = [{ key: 'amount', label: '金额', type: 'number', required: true }]
+  formFields.value = [{ key: 'amount', label: '金额', type: 'number', required: true, width: 6 }]
+  definitionSettings.value = {}
   nodes.value = [
     { id: 'start', type: 'start', x: 60, y: 180, config: { title: '发起申请' } },
     { id: 'approve_1', type: 'approver', x: 360, y: 180, config: { title: '审批人', apv_rel: 'or', assignee_ids: [] } },
@@ -255,9 +269,11 @@ function newDefinition(): void {
 }
 
 function selectDefinition(definition: Definition): void {
+  creatingNew.value = false
   current.value = definition
   meta.value = { name: definition.name, description: definition.description, category: definition.category || '通用' }
   formFields.value = clone(definition.form_schema || [])
+  definitionSettings.value = clone(definition.settings || {})
   nodes.value = clone(definition.graph.nodes || [])
   edges.value = clone(definition.graph.edges || [])
   nodes.value.forEach((node, index) => {
@@ -277,13 +293,15 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const [definitionResult, userResult] = await Promise.all([
+    const [definitionResult, optionsResult] = await Promise.all([
       api<{ items: Definition[] }>('/workflow/definitions'),
-      api<{ items: UserItem[] }>('/iam/users'),
+      api<{ users: UserItem[]; roles: UserItem[]; tags: UserItem[] }>('/workflow/assignee-options'),
     ])
     definitions.value = definitionResult.items
-    users.value = userResult.items
-    if (current.value) {
+    assigneeOptions.value = optionsResult
+    if (creatingNew.value) {
+      // 用户已开始新建时，晚到的列表响应不能覆盖其未保存设计。
+    } else if (current.value) {
       const updated = definitions.value.find((d) => d.id === current.value?.id)
       if (updated) selectDefinition(updated)
       else if (definitions.value.length) selectDefinition(definitions.value[0])
@@ -548,7 +566,8 @@ function addNode(type: NodeKind, point?: Point): void {
   checkpoint()
   const id = newId(type)
   const config: NodeConfig = { title: typeLabels[type] }
-  if (type === 'approver' || type === 'handler') Object.assign(config, { apv_rel: 'or', assignee_ids: [] })
+  if (type === 'approver' || type === 'handler') Object.assign(config, { apv_rel: 'or', assignee_ids: [], assignee_rules: [] })
+  if (type === 'cc') Object.assign(config, { assignee_ids: [], assignee_rules: [] })
   if (type === 'condition') {
     Object.assign(config, {
       branches: [{ priority: 1, expr: { field: 'form.amount', op: 'gt', value: 1000 }, target: '' }],
@@ -789,11 +808,15 @@ function nodeTargets(excludeId = ''): FlowNode[] {
   return nodes.value.filter((node) => node.id !== excludeId && node.type !== 'start')
 }
 
-function toggleAssignee(id: string): void {
+function updateAssignees(value: { assignee_ids: string[]; assignee_rules: Array<{ type: 'user' | 'role' | 'tag' | 'initiator'; id?: string }> }): void {
   if (!selectedNode.value) return
   checkpoint()
-  const ids = [...(selectedNode.value.config.assignee_ids || [])]
-  selectedNode.value.config.assignee_ids = ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]
+  selectedNode.value.config.assignee_ids = value.assignee_ids
+  selectedNode.value.config.assignee_rules = value.assignee_rules
+}
+function assigneeSummary(node: FlowNode): string {
+  const count = (node.config.assignee_rules || []).length || (node.config.assignee_ids || []).length
+  return count ? `${count} 项来源` : '发起人'
 }
 
 function validateLocal(): string[] {
@@ -836,7 +859,7 @@ async function save(status?: string): Promise<void> {
     original.value = JSON.stringify(serialize())
     historyPast.value = []
     historyFuture.value = []
-    notify(status === 'published' ? '流程已保存并发布，可发起申请' : '流程已保存')
+    notify(status === 'published' ? '流程已保存并发布，可发起申请' : status === 'archived' ? '流程模板已归档，历史实例完整保留' : '流程已保存')
     emit('saved', result)
     await load()
   } catch (exc) {
@@ -844,6 +867,11 @@ async function save(status?: string): Promise<void> {
   } finally {
     saving.value = false
   }
+}
+
+async function archiveDefinition(): Promise<void> {
+  if (!current.value || !window.confirm('确定归档该流程模板吗？归档后不能发起新申请，历史实例和时间线会完整保留。')) return
+  await save('archived')
 }
 
 async function duplicateDefinition(): Promise<void> {
@@ -857,6 +885,7 @@ async function duplicateDefinition(): Promise<void> {
         category: current.value.category,
         graph: current.value.graph,
         form_schema: current.value.form_schema || [],
+        settings: current.value.settings || {},
         status: 'draft',
       }),
     })
@@ -868,19 +897,19 @@ async function duplicateDefinition(): Promise<void> {
   }
 }
 
-function addFormField(): void {
-  const field = formDraft.value
-  if (!field.key.trim() || !field.label.trim()) {
-    error.value = '表单字段需要填写显示名和标识'
-    return
-  }
-  if (formFields.value.some((item) => item.key === field.key.trim())) {
-    error.value = `字段标识 ${field.key} 重复`
-    return
-  }
-  formFields.value.push({ ...field, key: field.key.trim(), label: field.label.trim() })
-  formDraft.value = { key: '', label: '', type: 'text', required: false, options: [] }
-  error.value = ''
+function applyTemplate(template: any): void {
+  current.value = null
+  meta.value = { name: `${template.name}（副本）`, description: template.description || '', category: template.category || '通用' }
+  formFields.value = clone(template.form_schema || [])
+  definitionSettings.value = clone(template.settings || {})
+  const positions = [{ x: 60, y: 180 }, { x: 380, y: 180 }, { x: 700, y: 180 }, { x: 1020, y: 180 }]
+  nodes.value = (template.graph?.nodes || []).map((node: any, index: number) => ({ ...clone(node), ...(positions[index] || { x: 60 + index * 250, y: 180 }), config: clone(node.config || {}) }))
+  edges.value = clone(template.graph?.edges || [])
+  selectedIds.value = nodes.value[0] ? [nodes.value[0].id] : []
+  historyPast.value = []
+  historyFuture.value = []
+  formModal.value = false
+  notify(`已应用模板：${template.name}`)
 }
 
 function removeFormField(index: number): void {
@@ -958,6 +987,8 @@ function miniEdgePath(edge: FlowEdge): string {
   return `M ${a.x} ${a.y} L ${b.x} ${b.y}`
 }
 
+defineExpose({ newDefinition })
+
 onMounted(() => {
   void load()
   resizeObserver = new ResizeObserver(fitGraph)
@@ -998,7 +1029,7 @@ onBeforeUnmount(() => {
         <span class="template-name">{{ def.name }}</span>
         <span class="template-meta">{{ def.graph.nodes?.length || 0 }} 节点 · v{{ def.version }}</span>
         <span class="chip" :class="def.status === 'published' ? 'chip-success' : 'chip-neutral'">
-          {{ def.status === 'published' ? '已发布' : '草稿' }}
+          {{ def.status === 'published' ? '已发布' : def.status === 'archived' ? '已归档' : '草稿' }}
         </span>
       </button>
       <div v-if="!definitions.length" class="state">还没有模板</div>
@@ -1012,13 +1043,16 @@ onBeforeUnmount(() => {
         </div>
         <div class="toolbar-actions">
           <span v-if="current?.status === 'published'" class="chip chip-success">已发布</span>
+          <span v-else-if="current?.status === 'archived'" class="chip chip-neutral">已归档</span>
           <span v-else class="chip chip-neutral">草稿</span>
           <span v-if="isDirty" class="dirty">未保存</span>
           <button v-if="canDesign" class="btn btn-sm" @click="formModal = true">申请表单</button>
           <button v-if="canDesign" class="btn btn-sm" @click="autoLayout">自动布局</button>
+          <button v-if="canDesign && current?.status === 'published'" class="btn btn-sm" @click="archiveDefinition">归档</button>
+          <button v-if="canDesign && current?.status === 'archived'" class="btn btn-sm" @click="save('published')">恢复发布</button>
           <button v-if="canDesign && current" class="btn btn-sm" @click="duplicateDefinition">复制</button>
           <button v-if="canDesign" class="btn btn-sm" :disabled="saving" @click="save()">保存</button>
-          <button v-if="canDesign" class="btn btn-primary btn-sm" :disabled="saving" @click="save('published')">
+          <button v-if="canDesign && current?.status !== 'archived'" class="btn btn-primary btn-sm" :disabled="saving" @click="save('published')">
             {{ saving ? '保存中…' : current?.status === 'published' ? '更新并发布' : '保存并发布' }}
           </button>
         </div>
@@ -1116,8 +1150,9 @@ onBeforeUnmount(() => {
               <div class="node-title">{{ node.config.title || typeLabels[node.type] }}</div>
               <div v-if="node.config.apv_rel" class="node-sub">
                 {{ node.config.apv_rel === 'and' ? '会签' : node.config.apv_rel === 'sequential' ? '依次' : '或签' }} ·
-                {{ (node.config.assignee_ids || []).length ? `${node.config.assignee_ids?.length} 人` : '发起人' }}
+                {{ assigneeSummary(node) }}
               </div>
+              <div v-else-if="node.type === 'cc'" class="node-sub">{{ assigneeSummary(node) }}</div>
               <div v-else-if="node.type === 'condition'" class="node-sub">{{ node.config.branches?.length || 0 }} 个分支</div>
               <button
                 v-if="node.type !== 'end' && canDesign"
@@ -1163,7 +1198,7 @@ onBeforeUnmount(() => {
 
             <template v-if="selectedNode.type === 'approver' || selectedNode.type === 'handler'">
               <label class="field">
-                <span>审批方式</span>
+                <span>{{ selectedNode.type === 'handler' ? '办理方式' : '审批方式' }}</span>
                 <select v-model="selectedNode.config.apv_rel" :disabled="!canDesign">
                   <option value="or">或签（任一人通过）</option>
                   <option value="and">会签（全部通过）</option>
@@ -1171,14 +1206,15 @@ onBeforeUnmount(() => {
                 </select>
               </label>
               <div class="field">
-                <span>处理人（不选则默认发起人）</span>
-                <div class="assignee-list">
-                  <label v-for="user in users.filter((u) => u.is_active)" :key="user.id" class="assignee-item">
-                    <input type="checkbox" :checked="selectedNode.config.assignee_ids?.includes(user.id)" :disabled="!canDesign" @change="toggleAssignee(user.id)" />
-                    <span>{{ user.display_name }}</span>
-                    <small>@{{ user.username }}</small>
-                  </label>
-                </div>
+                <span>处理人（未选择时按空处理人规则）</span>
+                <AssigneeSelector :assignee-ids="selectedNode.config.assignee_ids" :rules="selectedNode.config.assignee_rules" :users="assigneeOptions.users" :roles="assigneeOptions.roles" :tags="assigneeOptions.tags" :disabled="!canDesign" :sequential="selectedNode.config.apv_rel === 'sequential'" @save="updateAssignees" />
+              </div>
+            </template>
+
+            <template v-if="selectedNode.type === 'cc'">
+              <div class="field">
+                <span>抄送范围</span>
+                <AssigneeSelector :assignee-ids="selectedNode.config.assignee_ids" :rules="selectedNode.config.assignee_rules" :users="assigneeOptions.users" :roles="assigneeOptions.roles" :tags="assigneeOptions.tags" :disabled="!canDesign" @save="updateAssignees" />
               </div>
             </template>
 
@@ -1270,51 +1306,7 @@ onBeforeUnmount(() => {
 
     <Teleport to="body">
       <div v-if="formModal" class="modal-backdrop" @mousedown.self="formModal = false">
-        <div class="modal">
-          <div class="modal-head">
-            <h2>申请表单字段</h2>
-            <button class="icon-btn" @click="formModal = false"><Icon name="x" :size="16" /></button>
-          </div>
-          <div class="modal-body">
-            <p class="form-help">发起申请时按这些字段渲染表单，条件分支可通过 form.字段标识 引用。</p>
-            <div v-for="(field, index) in formFields" :key="`${field.key}-${index}`" class="form-field-row">
-              <div class="form-field-main">
-                <input v-model="field.label" placeholder="显示名" />
-                <input v-model="field.key" placeholder="标识" />
-                <select v-model="field.type">
-                  <option value="text">单行文本</option><option value="textarea">多行文本</option>
-                  <option value="number">数字</option><option value="date">日期</option>
-                  <option value="datetime">日期时间</option><option value="select">下拉选择</option><option value="boolean">是 / 否</option>
-                </select>
-              </div>
-              <label class="check"><input v-model="field.required" type="checkbox" />必填</label>
-              <button class="icon-btn small" @click="moveFormField(index, -1)">↑</button>
-              <button class="icon-btn small" @click="moveFormField(index, 1)">↓</button>
-              <button class="icon-btn small danger-hover" @click="removeFormField(index)"><Icon name="x" :size="14" /></button>
-            </div>
-            <div class="form-draft">
-              <input v-model="formDraft.label" placeholder="显示名，如：报销金额" />
-              <input v-model="formDraft.key" placeholder="标识，如：amount" />
-              <select v-model="formDraft.type">
-                <option value="text">单行文本</option><option value="textarea">多行文本</option>
-                <option value="number">数字</option><option value="date">日期</option>
-                <option value="datetime">日期时间</option><option value="select">下拉选择</option><option value="boolean">是 / 否</option>
-              </select>
-              <label class="check"><input v-model="formDraft.required" type="checkbox" />必填</label>
-              <input
-                v-if="formDraft.type === 'select'"
-                :value="(formDraft.options || []).join(',')"
-                placeholder="选项，逗号分隔"
-                @input="formDraft.options = ($event.target as HTMLInputElement).value.split(',').map((s) => s.trim()).filter(Boolean)"
-              />
-              <button class="btn btn-sm" @click="addFormField">添加字段</button>
-            </div>
-          </div>
-          <div class="modal-foot">
-            <span class="faint">{{ formFields.length }} 个字段</span>
-            <button class="btn btn-primary" @click="formModal = false">完成</button>
-          </div>
-        </div>
+        <FormSchemaEditor v-model:fields="formFields" v-model:settings="definitionSettings" @apply-template="applyTemplate" @close="formModal = false" />
       </div>
     </Teleport>
 
@@ -1400,9 +1392,6 @@ onBeforeUnmount(() => {
 .field { display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: var(--text-sm); }
 .field > span { font-weight: 550; }
 .field input, .field select { width: 100%; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-surface); padding: 7px 9px; color: var(--text-primary); font-size: var(--text-sm); }
-.assignee-list { max-height: 180px; overflow-y: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 4px; }
-.assignee-item { display: flex; align-items: center; gap: 6px; padding: 6px; font-size: var(--text-sm); }
-.assignee-item small { color: var(--text-tertiary); }
 .section-row { display: flex; align-items: center; justify-content: space-between; }
 .branch-card { display: flex; flex-direction: column; gap: 7px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-subtle); padding: 9px; }
 .branch-head { display: flex; align-items: center; justify-content: space-between; }

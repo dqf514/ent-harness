@@ -52,6 +52,8 @@ class BearerMcpAuthMiddleware:
             return
         try:
             scope["mcp.token_payload"] = decode_mcp_authorization(scope.get("headers", []))
+            scope["mcp.model_egress"] = next((value.decode("latin-1") for key, value in scope.get("headers", []) if key.lower() == b"x-ent-model-egress"), "local")
+            scope["mcp.conversation_id"] = next((value.decode("latin-1") for key, value in scope.get("headers", []) if key.lower() == b"x-ent-conversation-id"), "")
         except McpAuthError as exc:
             await JSONResponse({"detail": str(exc)}, status_code=401)(scope, receive, send)
             return
@@ -64,6 +66,16 @@ def _payload_from_ctx(ctx: Context | None) -> dict:
     if not payload:
         raise McpAuthError("未通过 MCP 令牌校验")
     return payload
+
+
+def _model_egress_from_ctx(ctx: Context | None) -> str:
+    request = ctx.request_context.request if ctx is not None else None
+    return getattr(request, "scope", {}).get("mcp.model_egress", "local") if request else "local"
+
+
+def _conversation_from_ctx(ctx: Context | None) -> str:
+    request = ctx.request_context.request if ctx is not None else None
+    return getattr(request, "scope", {}).get("mcp.conversation_id", "") if request else ""
 
 
 _TYPE_MAP = {
@@ -113,10 +125,17 @@ def _register_tool(mcp: FastMCP, tool) -> None:
             actor = await build_actor(db, payload["sub"])
             if actor is None:
                 raise McpAuthError("用户不存在或已停用")
+            if int(payload.get("sv", 0)) != actor.session_version:
+                raise McpAuthError("MCP 登录凭证已失效，请重新建立会话")
             if not actor.can(tool.permission, "read"):
                 return {"error": "forbidden", "message": f"当前用户缺少权限 {tool.permission}"}
+            if tool.name in ("kb_search", "kb_list", "kb_read_doc", "mail_search", "mail_get_message"):
+                kwargs["_model_egress"] = _model_egress_from_ctx(ctx)
             if tool.approval == "approve":
-                return await agent_service.create_approval(db, actor, tool, kwargs)
+                conversation_id = _conversation_from_ctx(ctx)
+                if tool.name == "workspace_mutate":
+                    return await agent_service.execute_workspace_mutation(db, actor, str(kwargs.get("action") or ""), kwargs.get("payload") or {}, conversation_id)
+                return await agent_service.prepare_write(db, actor, tool, kwargs, conversation_id)
             if tool.handler is None:
                 return {"error": "not_implemented", "message": "工具未实现"}
             try:
@@ -137,7 +156,7 @@ def build_mcp(registry) -> FastMCP:
     mcp = FastMCP(
         "ent",
         instructions=(
-            "企业平台统一工具集：客户（crm_*）、知识库（kb_*）、平台（platform_*）。"
+            "企业平台统一工具集：客户（crm_*）、知识库（kb_*）、邮件（mail_*）、联网搜索（web_search）与受控数据变更（workspace_mutate）。"
             "写操作（approval=approve）只创建审批单，不直接生效；需要当前用户具备对应权限。"
         ),
         streamable_http_path=f"{settings.api_prefix}/mcp",

@@ -54,7 +54,7 @@ export interface SetupStatus {
   setup_completed: boolean
   is_admin: boolean
   steps: { company: boolean; smtp: boolean; organization: boolean; finance: boolean }
-  company: { id: string | null; name: string; code: string; app_name: string; public_base_url: string }
+  company: { id: string | null; name: string; code: string; app_name: string; public_base_url: string; timezone: string }
   smtp_configured: boolean
   department_count: number
   user_count: number
@@ -70,8 +70,50 @@ export interface PlatformMeta {
   setup?: SetupStatus
 }
 
-export const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '/api/v1'
+const DEFAULT_API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)
+  || window.entDesktop?.apiBase
+  || '/api/v1'
+const API_BASE_KEY = 'ent.api.base'
 const TOKEN_KEY = 'ent.token'
+
+function normalizeApiBase(value: string): string {
+  const input = value.trim().replace(/\/+$/, '')
+  if (!input) return '/api/v1'
+  if (input.startsWith('/')) return input.endsWith('/api/v1') ? input : `${input}/api/v1`
+  const url = new URL(input)
+  if (!['http:', 'https:'].includes(url.protocol) || url.search || url.hash) {
+    throw new Error('服务器地址仅支持有效的 HTTP / HTTPS 地址')
+  }
+  const path = url.pathname.replace(/\/+$/, '')
+  url.pathname = path.endsWith('/api/v1') ? path : `${path}/api/v1`
+  return url.toString().replace(/\/+$/, '')
+}
+
+let apiBase = (() => {
+  try {
+    return normalizeApiBase(localStorage.getItem(API_BASE_KEY) || DEFAULT_API_BASE)
+  } catch {
+    return normalizeApiBase(DEFAULT_API_BASE)
+  }
+})()
+
+export function getApiBase(): string {
+  return apiBase
+}
+
+void window.entDesktop?.updates?.configure(apiBase).catch(() => undefined)
+
+export function getServerAddress(): string {
+  return apiBase.endsWith('/api/v1') ? apiBase.slice(0, -'/api/v1'.length) : apiBase
+}
+
+export function setApiBase(value: string, persistent = true): void {
+  apiBase = normalizeApiBase(value)
+  if (persistent) {
+    localStorage.setItem(API_BASE_KEY, apiBase)
+    void window.entDesktop?.updates?.configure(apiBase).catch(() => undefined)
+  }
+}
 
 export class ApiError extends Error {
   code: string
@@ -107,7 +149,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 
   let response: Response
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...options, headers })
+    response = await fetch(`${apiBase}${path}`, { ...options, headers })
   } catch {
     throw new ApiError('无法连接到服务，请检查后端是否启动', 'network_error', 0)
   }

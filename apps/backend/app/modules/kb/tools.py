@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from sqlalchemy import select
 
 from app.core.actor import Actor
 from app.core.db import session_scope
 from app.core.tools import ToolSpec
 from app.modules.kb import service
-from app.modules.kb.models import Document, KnowledgeBase
+from app.modules.kb.schemas import DocumentCreate
 
 
 async def _kb_search(actor: Actor, args: dict) -> dict:
@@ -17,17 +16,18 @@ async def _kb_search(actor: Actor, args: dict) -> dict:
             str(args.get("query") or ""),
             kb_id=args.get("kb_id"),
             limit=int(args.get("limit") or 5),
+            model_egress=str(args.get("_model_egress") or "local"),
         )
 
 
 async def _kb_list(actor: Actor, _args: dict) -> dict:
     async with session_scope() as db:
-        return await service.list_kbs(db, actor)
+        return await service.list_kbs(db, actor, model_egress=str(_args.get("_model_egress") or "local"))
 
 
 async def _kb_read_doc(actor: Actor, args: dict) -> dict:
     async with session_scope() as db:
-        doc = await service.get_document(db, actor, str(args.get("document_id") or ""))
+        doc = await service.get_document(db, actor, str(args.get("document_id") or ""), model_egress=str(args.get("_model_egress") or "local"))
         return {
             "id": doc["id"],
             "title": doc["title"],
@@ -37,6 +37,14 @@ async def _kb_read_doc(actor: Actor, args: dict) -> dict:
 
 async def _kb_search_for_acl_check_dummy():  # pragma: no cover
     return None
+
+
+async def _kb_add_doc(actor: Actor, args: dict) -> dict:
+    async with session_scope() as db:
+        return await service.add_document(db, actor, str(args.get("kb_id") or ""), DocumentCreate(
+            title=str(args.get("title") or ""), content=str(args.get("content") or ""),
+            content_type=str(args.get("content_type") or "text/markdown"),
+        ))
 
 
 TOOLS = (
@@ -83,5 +91,23 @@ TOOLS = (
             "required": ["document_id"],
         },
         handler=_kb_read_doc,
+    ),
+    ToolSpec(
+        name="kb_add_document",
+        title="保存研究文档到知识库",
+        description="将研究、分析或管理报告保存为可检索的知识库文档（写操作需审批）。",
+        permission="kb.knowledge",
+        approval="approve",
+        risk="medium",
+        parameters={
+            "type": "object",
+            "properties": {
+                "kb_id": {"type": "string"},
+                "title": {"type": "string"},
+                "content": {"type": "string", "description": "Markdown 研究正文及引用来源"},
+            },
+            "required": ["kb_id", "title", "content"],
+        },
+        handler=_kb_add_doc,
     ),
 )

@@ -23,6 +23,7 @@ class WorkflowDefinition(Base):
     category: Mapped[str] = mapped_column(String(64), default="通用", nullable=False)
     graph: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     form_schema: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    settings: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="draft", index=True, nullable=False)  # draft/published/archived
     owner_id: Mapped[str] = mapped_column(ForeignKey("iam_users.id"), index=True, nullable=False)
@@ -36,6 +37,10 @@ class WorkflowInstance(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     display_no: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
     definition_id: Mapped[str] = mapped_column(ForeignKey("wf_definitions.id"), index=True, nullable=False)
+    definition_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    definition_snapshot: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    form_schema_snapshot: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    definition_settings: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     form_data: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     variables: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)

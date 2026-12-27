@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import { api, ApiError, type SetupStatus } from '../api/client'
 import Icon from './Icon.vue'
 import { useSessionStore } from '../stores/session'
+import { setTimeZone, TIME_ZONES } from '../utils/datetime'
 
 interface AccountSet {
   id: string
@@ -21,7 +22,7 @@ const session = useSessionStore()
 const tab = ref<'brand' | 'smtp' | 'finance'>('brand')
 const status = ref<SetupStatus | null>(null)
 const accountSets = ref<AccountSet[]>([])
-const brand = ref({ name: '', code: '', app_name: '', public_base_url: '' })
+const brand = ref({ name: '', code: '', app_name: '', public_base_url: '', timezone: 'Asia/Shanghai' })
 const smtp = ref({ host: '', port: 587, security: 'starttls', username: '', password: '', from_email: '', from_name: '' })
 const finance = ref({ name: '', code: '', currency: 'CNY', fiscal_year_start_month: 1, voucher_prefix: '记' })
 const testRecipient = ref('')
@@ -54,6 +55,7 @@ async function load(): Promise<void> {
       code: setupResult.company.code,
       app_name: setupResult.company.app_name,
       public_base_url: setupResult.company.public_base_url,
+      timezone: setupResult.company.timezone || 'Asia/Shanghai',
     }
     smtp.value = {
       host: smtpResult.host || '', port: smtpResult.port || 587, security: smtpResult.security || 'starttls',
@@ -72,6 +74,7 @@ async function saveBrand(): Promise<void> {
   error.value = ''
   try {
     await api('/platform/setup/company', { method: 'POST', body: JSON.stringify(brand.value) })
+    setTimeZone(brand.value.timezone)
     await session.loadMeta()
     notify('域名与企业信息已保存')
     await load()
@@ -163,6 +166,7 @@ onMounted(load)
         <label class="field"><span>企业名称</span><input v-model="brand.name" /></label>
         <label class="field"><span>企业编码</span><input v-model="brand.code" /></label>
         <label class="field"><span>系统名称</span><input v-model="brand.app_name" /></label>
+        <label class="field"><span>企业时区</span><select v-model="brand.timezone"><option v-for="zone in TIME_ZONES" :key="zone.value" :value="zone.value">{{ zone.label }}</option></select></label>
         <label class="field full"><span>可用域名</span><input v-model="brand.public_base_url" placeholder="https://ent.example.com" /></label>
       </div>
       <div class="card-actions">

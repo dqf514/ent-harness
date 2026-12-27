@@ -1,3 +1,5 @@
+import { getTimeZone, parseServerDate } from './datetime'
+
 /** 聊天文本格式化：Markdown-lite（代码块、行内代码、加粗、链接）+ @提及高亮 + 换行。 */
 
 function escapeHtml(text: string): string {
@@ -45,40 +47,34 @@ export function renderChatHtml(content: string, mentionNames: string[] = []): st
   return text
 }
 
+function dateKey(value: string | Date): string {
+  const date = value instanceof Date ? value : new Date(/^\d{4}-\d{2}-\d{2}T/.test(value) && !/(Z|[+-]\d{2}:?\d{2})$/.test(value) ? `${value}Z` : value)
+  return new Intl.DateTimeFormat('en-CA', { timeZone: getTimeZone(), year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
+}
+
 export function formatTime(iso: string | null): string {
   if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mm = String(d.getMinutes()).padStart(2, '0')
-  return `${hh}:${mm}`
+  const normalized = !/(Z|[+-]\d{2}:?\d{2})$/.test(iso) ? `${iso}Z` : iso
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: getTimeZone(), hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(normalized))
 }
 
 export function formatListTime(iso: string | null): string {
   if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
+  const key = dateKey(iso)
   const now = new Date()
-  const sameDay = d.toDateString() === now.toDateString()
-  if (sameDay) return formatTime(iso)
-  const yesterday = new Date(now)
-  yesterday.setDate(now.getDate() - 1)
-  if (d.toDateString() === yesterday.toDateString()) return '昨天'
-  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}/${d.getDate()}`
-  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`
+  if (key === dateKey(now)) return formatTime(iso)
+  if (key === dateKey(new Date(now.getTime() - 86400000))) return '昨天'
+  const d = new Intl.DateTimeFormat('zh-CN', { timeZone: getTimeZone(), month: 'numeric', day: 'numeric', year: 'numeric' }).format(new Date(parseServerDate(iso)))
+  return d
 }
 
 export function dateSeparator(iso: string | null): string {
   if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
+  const key = dateKey(iso)
   const now = new Date()
-  if (d.toDateString() === now.toDateString()) return '今天'
-  const yesterday = new Date(now)
-  yesterday.setDate(now.getDate() - 1)
-  if (d.toDateString() === yesterday.toDateString()) return '昨天'
-  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日`
-  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
+  if (key === dateKey(now)) return '今天'
+  if (key === dateKey(new Date(now.getTime() - 86400000))) return '昨天'
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: getTimeZone(), month: 'long', day: 'numeric', year: 'numeric' }).format(new Date(parseServerDate(iso)))
 }
 
 export function formatBytes(size: number): string {
@@ -91,5 +87,5 @@ export function formatBytes(size: number): string {
 export function sameDay(a: string | null, b: string | null): boolean {
   if (!a && !b) return true
   if (!a || !b) return false
-  return new Date(a).toDateString() === new Date(b).toDateString()
+  return dateKey(a) === dateKey(b)
 }

@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 
 import { api, ApiError } from '../api/client'
 import Icon from '../components/Icon.vue'
+import { setOperationStatus } from '../stores/status'
 
 type Tab = 'overview' | 'providers' | 'models' | 'quotas'
 
@@ -50,6 +51,7 @@ interface Model {
   output_price: number
   enabled: boolean
   is_default: boolean
+  supports_vision: boolean
 }
 
 interface Quota {
@@ -84,7 +86,10 @@ const models = ref<Model[]>([])
 const quotas = ref<Quota[]>([])
 
 const modal = ref<'' | 'provider' | 'model' | 'quota'>('')
-const providerForm = ref({ name: '', base_url: '', api_key: '', kind: 'openai-compatible' })
+const providerForm = ref({ name: '', base_url: '', api_key: '', kind: 'openai-compatible', enabled: true, clear_api_key: false })
+const editingProviderId = ref(''), editingModelId = ref(''), editingQuotaId = ref(''), discovering = ref(false)
+const discoveredModels = ref<Array<{ id: string; display_name: string; owned_by: string; context_window: number }>>([])
+const selectedDiscovered = ref<string[]>([]), discoverCapability = ref('chat')
 const modelForm = ref({
   provider_id: '',
   model_id: '',
@@ -93,7 +98,9 @@ const modelForm = ref({
   context_window: 32768,
   input_price: 0,
   output_price: 0,
+  enabled: true,
   is_default: false,
+  supports_vision: false,
 })
 const quotaForm = ref({
   subject_type: 'user',
@@ -102,10 +109,21 @@ const quotaForm = ref({
   token_limit: 100000,
   cost_limit: 0,
   on_exceed: 'deny',
+  warn_ratio: 0.8,
+  enabled: true,
 })
 const saving = ref(false)
 
-const capabilities = ['chat', 'embed', 'rerank', 'vision', 'asr', 'tts', 'image']
+const capabilities = [
+  { value: 'chat', label: '聊天' },
+  { value: 'agent', label: 'Agent（智能体 工作）' },
+  { value: 'embed', label: 'Embedding（向量嵌入）' },
+  { value: 'rerank', label: 'Rerank（重排序）' },
+  { value: 'vision', label: '视觉理解' },
+  { value: 'asr', label: '语音识别' },
+  { value: 'tts', label: '语音合成' },
+  { value: 'image', label: '图像生成' },
+]
 const subjectTypes = [
   { value: 'user', label: '用户' },
   { value: 'role', label: '角色' },
@@ -115,6 +133,7 @@ const subjectTypes = [
 
 function notify(message: string): void {
   toast.value = message
+  setOperationStatus(message, 'success')
   window.setTimeout(() => (toast.value = ''), 2200)
 }
 
@@ -145,26 +164,114 @@ async function loadAll(): Promise<void> {
   }
 }
 
-async function saveProvider(): Promise<void> {
-  if (!providerForm.value.name.trim() || !providerForm.value.base_url.trim() || saving.value) return
+function openProvider(provider?: Provider): void {
+  editingProviderId.value = provider?.id || ''
+  providerForm.value = provider
+    ? { name: provider.name, base_url: provider.base_url, api_key: '', kind: provider.kind, enabled: provider.enabled, clear_api_key: false }
+    : { name: '', base_url: '', api_key: '', kind: 'openai-compatible', enabled: true, clear_api_key: false }
+  discoveredModels.value = []
+  selectedDiscovered.value = []
+  error.value = ''
+  modal.value = 'provider'
+}
+function openModel(model?: Model): void {
+  editingModelId.value = model?.id || ''
+  modelForm.value = model
+    ? { provider_id: model.provider_id, model_id: model.model_id, display_name: model.display_name, capability: model.capability, context_window: model.context_window, input_price: model.input_price, output_price: model.output_price, enabled: model.enabled, is_default: model.is_default, supports_vision: model.supports_vision }
+    : { provider_id: providers.value[0]?.id || '', model_id: '', display_name: '', capability: 'chat', context_window: 32768, input_price: 0, output_price: 0, enabled: true, is_default: false, supports_vision: false }
+  error.value = ''
+  modal.value = 'model'
+}
+function closeModal(): void {
+  modal.value = ''
+  editingProviderId.value = ''
+  editingModelId.value = ''
+  editingQuotaId.value = ''
+  discoveredModels.value = []
+  selectedDiscovered.value = []
+}
+async function saveProvider(closeAfter = true): Promise<boolean> {
+  if (!providerForm.value.name.trim() || !providerForm.value.base_url.trim() || saving.value) return false
   saving.value = true
+  error.value = ''
+  const wasEditing = Boolean(editingProviderId.value)
   try {
-    await api('/ai/providers', { method: 'POST', body: JSON.stringify(providerForm.value) })
-    modal.value = ''
-    providerForm.value = { name: '', base_url: '', api_key: '', kind: 'openai-compatible' }
-    notify('供应商已添加')
+    const result = await api<Provider>(editingProviderId.value ? `/ai/providers/${editingProviderId.value}` : '/ai/providers', {
+      method: editingProviderId.value ? 'PUT' : 'POST',
+      body: JSON.stringify(providerForm.value),
+    })
+    editingProviderId.value = result.id
+    providerForm.value.api_key = ''
+    providerForm.value.clear_api_key = false
+    notify(wasEditing ? '供应商已保存' : '供应商已添加')
     await loadAll()
+    if (closeAfter) closeModal()
+    return true
   } catch (exc) {
     error.value = exc instanceof ApiError ? exc.message : '保存失败'
+    return false
+  } finally {
+    saving.value = false
+  }
+}
+async function discoverModels(): Promise<void> {
+  if (discovering.value) return
+  if (!editingProviderId.value && !(await saveProvider(false))) return
+  discovering.value = true
+  error.value = ''
+  try {
+    const result = await api<{ items: typeof discoveredModels.value }>('/ai/providers/discover', {
+      method: 'POST',
+      body: JSON.stringify({ provider_id: editingProviderId.value || null, base_url: providerForm.value.base_url, api_key: providerForm.value.api_key }),
+    })
+    discoveredModels.value = result.items
+    selectedDiscovered.value = result.items.length ? [result.items[0].id] : []
+    notify(result.items.length ? `检测到 ${result.items.length} 个模型，请选择后注册` : '连接成功，但供应商未返回模型')
+  } catch (exc) {
+    error.value = exc instanceof ApiError ? exc.message : '模型清单检测失败'
+  } finally {
+    discovering.value = false
+  }
+}
+async function importDiscovered(): Promise<void> {
+  if (!editingProviderId.value || !selectedDiscovered.value.length || saving.value) return
+  saving.value = true
+  error.value = ''
+  try {
+    for (const id of selectedDiscovered.value) {
+      const item = discoveredModels.value.find(model => model.id === id)
+      if (!item || models.value.some(model => model.provider_id === editingProviderId.value && model.model_id === id)) continue
+      await api('/ai/models', {
+        method: 'POST',
+        body: JSON.stringify({
+          provider_id: editingProviderId.value,
+          model_id: item.id,
+          display_name: item.display_name,
+          capability: discoverCapability.value,
+          context_window: item.context_window || 32768,
+          input_price: 0,
+          output_price: 0,
+          enabled: true,
+          is_default: !models.value.some(model => model.capability === discoverCapability.value && model.is_default) && id === selectedDiscovered.value[0],
+        }),
+      })
+    }
+    notify(`已注册 ${selectedDiscovered.value.length} 个模型`)
+    closeModal()
+    await loadAll()
+  } catch (exc) {
+    error.value = exc instanceof ApiError ? exc.message : '批量注册失败'
   } finally {
     saving.value = false
   }
 }
 
 async function removeProvider(id: string): Promise<void> {
+  if (!window.confirm('确定删除该供应商吗？仍有模型时系统会拒绝删除。')) return
   try {
     await api(`/ai/providers/${id}`, { method: 'DELETE' })
     notify('已删除')
+    closeModal()
     await loadAll()
   } catch (exc) {
     error.value = exc instanceof ApiError ? exc.message : '删除失败'
@@ -174,20 +281,14 @@ async function removeProvider(id: string): Promise<void> {
 async function saveModel(): Promise<void> {
   if (!modelForm.value.provider_id || !modelForm.value.model_id.trim() || saving.value) return
   saving.value = true
+  error.value = ''
   try {
-    await api('/ai/models', { method: 'POST', body: JSON.stringify(modelForm.value) })
-    modal.value = ''
-    modelForm.value = {
-      provider_id: providers.value[0]?.id ?? '',
-      model_id: '',
-      display_name: '',
-      capability: 'chat',
-      context_window: 32768,
-      input_price: 0,
-      output_price: 0,
-      is_default: false,
-    }
-    notify('模型已注册')
+    await api(editingModelId.value ? `/ai/models/${editingModelId.value}` : '/ai/models', {
+      method: editingModelId.value ? 'PATCH' : 'POST',
+      body: JSON.stringify(modelForm.value),
+    })
+    notify(editingModelId.value ? '模型已更新' : '模型已注册')
+    closeModal()
     await loadAll()
   } catch (exc) {
     error.value = exc instanceof ApiError ? exc.message : '保存失败'
@@ -197,9 +298,11 @@ async function saveModel(): Promise<void> {
 }
 
 async function removeModel(id: string): Promise<void> {
+  if (!window.confirm('确定删除该模型吗？历史用量记录会保留。')) return
   try {
     await api(`/ai/models/${id}`, { method: 'DELETE' })
     notify('已删除')
+    closeModal()
     await loadAll()
   } catch (exc) {
     error.value = exc instanceof ApiError ? exc.message : '删除失败'
@@ -215,6 +318,11 @@ async function toggleModel(m: Model): Promise<void> {
   }
 }
 
+function openQuota(quota?: Quota): void {
+  editingQuotaId.value = quota?.id || ''
+  quotaForm.value = quota ? { subject_type: quota.subject_type, subject_id: quota.subject_id, period: quota.period, token_limit: quota.token_limit, cost_limit: quota.cost_limit, on_exceed: quota.on_exceed, warn_ratio: quota.warn_ratio, enabled: quota.enabled } : { subject_type: 'user', subject_id: '', period: 'monthly', token_limit: 100000, cost_limit: 0, on_exceed: 'deny', warn_ratio: 0.8, enabled: true }
+  modal.value = 'quota'
+}
 async function saveQuota(): Promise<void> {
   if (!quotaForm.value.subject_id.trim() && quotaForm.value.subject_type !== 'global') {
     error.value = '请填写对象 ID（用户/角色/部门）'
@@ -227,8 +335,8 @@ async function saveQuota(): Promise<void> {
       ...quotaForm.value,
       subject_id: quotaForm.value.subject_type === 'global' ? '*' : quotaForm.value.subject_id.trim(),
     }
-    await api('/ai/quotas', { method: 'POST', body: JSON.stringify(body) })
-    modal.value = ''
+    await api(editingQuotaId.value ? `/ai/quotas/${editingQuotaId.value}` : '/ai/quotas', { method: editingQuotaId.value ? 'PUT' : 'POST', body: JSON.stringify(body) })
+    closeModal()
     quotaForm.value = {
       subject_type: 'user',
       subject_id: '',
@@ -236,6 +344,8 @@ async function saveQuota(): Promise<void> {
       token_limit: 100000,
       cost_limit: 0,
       on_exceed: 'deny',
+      warn_ratio: 0.8,
+      enabled: true,
     }
     notify('配额策略已保存')
     await loadAll()
@@ -247,13 +357,19 @@ async function saveQuota(): Promise<void> {
 }
 
 async function removeQuota(id: string): Promise<void> {
+  if (!window.confirm('确定删除该配额策略吗？')) return
   try {
     await api(`/ai/quotas/${id}`, { method: 'DELETE' })
     notify('已删除')
+    closeModal()
     await loadAll()
   } catch (exc) {
     error.value = exc instanceof ApiError ? exc.message : '删除失败'
   }
+}
+
+function capabilityLabel(value: string): string {
+  return capabilities.find(item => item.value === value)?.label || value
 }
 
 function subjectLabel(type: string): string {
@@ -271,9 +387,9 @@ onMounted(loadAll)
         <p class="page-subtitle">供应商与模型、配额与限额、用量与成本——所有 AI 调用的统一治理面板</p>
       </div>
       <div class="head-actions">
-        <button v-if="tab === 'providers'" class="btn btn-primary" @click="modal = 'provider'">添加供应商</button>
-        <button v-if="tab === 'models'" class="btn btn-primary" @click="modal = 'model'">注册模型</button>
-        <button v-if="tab === 'quotas'" class="btn btn-primary" @click="modal = 'quota'">新增配额</button>
+        <button v-if="tab === 'providers'" class="btn btn-primary" @click="openProvider()">添加供应商</button>
+        <button v-if="tab === 'models'" class="btn btn-primary" @click="openModel()">注册模型</button>
+        <button v-if="tab === 'quotas'" class="btn btn-primary" @click="openQuota()">新增配额</button>
       </div>
     </div>
 
@@ -366,7 +482,7 @@ onMounted(loadAll)
           <div class="row-side">
             <span class="faint mono">{{ p.api_key_masked || '未配置 Key' }}</span>
             <span class="chip" :class="p.enabled ? 'chip-success' : 'chip-neutral'">{{ p.enabled ? '启用' : '停用' }}</span>
-            <button class="btn btn-ghost btn-sm" @click="removeProvider(p.id)">删除</button>
+            <button class="btn btn-sm" @click="openProvider(p)"><Icon name="edit" :size="13" />编辑</button>
           </div>
         </div>
       </div>
@@ -378,7 +494,8 @@ onMounted(loadAll)
           <div class="row-main">
             <div class="row-title">
               {{ m.display_name }}
-              <span class="chip chip-accent">{{ m.capability }}</span>
+              <span class="chip chip-accent">{{ capabilityLabel(m.capability) }}</span>
+              <span v-if="m.supports_vision" class="chip chip-success">支持图片</span>
               <span v-if="m.is_default" class="chip chip-success">默认</span>
               <span v-if="!m.enabled" class="chip chip-neutral">停用</span>
             </div>
@@ -386,8 +503,8 @@ onMounted(loadAll)
           </div>
           <div class="row-side">
             <span class="faint num">入 ¥{{ m.input_price }} / 出 ¥{{ m.output_price }} 每百万</span>
+            <button class="btn btn-sm" @click="openModel(m)"><Icon name="edit" :size="13" />编辑</button>
             <button class="btn btn-sm" @click="toggleModel(m)">{{ m.enabled ? '停用' : '启用' }}</button>
-            <button class="btn btn-ghost btn-sm" @click="removeModel(m.id)">删除</button>
           </div>
         </div>
       </div>
@@ -409,7 +526,7 @@ onMounted(loadAll)
           <div class="row-side">
             <span class="num">{{ q.token_limit ? `${q.token_limit.toLocaleString()} tokens` : '不限 token' }}</span>
             <span class="num">{{ q.cost_limit ? `¥ ${q.cost_limit}` : '不限金额' }}</span>
-            <button class="btn btn-ghost btn-sm" @click="removeQuota(q.id)">删除</button>
+            <button class="btn btn-sm" @click="openQuota(q)"><Icon name="edit" :size="13" />编辑</button>
           </div>
         </div>
       </div>
@@ -417,23 +534,34 @@ onMounted(loadAll)
 
     <!-- 弹窗 -->
     <Teleport to="body">
-      <div v-if="modal" class="modal-backdrop" @mousedown.self="modal = ''">
-        <div class="modal">
+      <div v-if="modal" class="modal-backdrop" @mousedown.self="closeModal">
+        <div class="modal provider-modal">
           <template v-if="modal === 'provider'">
-            <div class="modal-head"><h2>添加供应商</h2><button class="icon-btn" @click="modal = ''"><Icon name="x" :size="16" /></button></div>
+            <div class="modal-head"><h2>{{ editingProviderId ? '编辑供应商' : '添加供应商' }}</h2><button class="icon-btn" @click="closeModal"><Icon name="x" :size="16" /></button></div>
             <div class="modal-body">
               <label class="field"><span>名称 *</span><input v-model="providerForm.name" placeholder="例如：DeepSeek" /></label>
               <label class="field"><span>Base URL *</span><input v-model="providerForm.base_url" placeholder="https://api.deepseek.com/v1" /></label>
-              <label class="field"><span>API Key</span><input v-model="providerForm.api_key" type="password" placeholder="将加密存储" /></label>
+              <label class="field"><span>API Key</span><input v-model="providerForm.api_key" type="password" :placeholder="editingProviderId ? '留空保持已有密钥；输入新值则替换' : '将加密存储；本地模型可留空'" /></label>
+              <label class="check"><input v-model="providerForm.enabled" type="checkbox" /> 启用该供应商</label>
+              <label v-if="editingProviderId && !providerForm.api_key" class="check"><input v-model="providerForm.clear_api_key" type="checkbox" /> 清除已保存的 API Key</label>
+              <div class="discovery-block">
+                <div class="discovery-head"><div><b>自动检测模型</b><span>使用当前地址和已保存密钥请求 /models</span></div><button class="btn btn-sm" :disabled="discovering || saving" @click="discoverModels"><Icon name="search" :size="13" />{{ discovering ? '正在检测…' : '检测模型清单' }}</button></div>
+                <div v-if="discoveredModels.length" class="discovery-results">
+                  <label class="field"><span>所选模型的用途</span><select v-model="discoverCapability"><option v-for="c in capabilities" :key="c.value" :value="c.value">{{ c.label }}</option></select></label>
+                  <div class="discovery-list"><label v-for="item in discoveredModels" :key="item.id"><input v-model="selectedDiscovered" type="checkbox" :value="item.id" /><span><b>{{ item.display_name }}</b><small>{{ item.id }}<template v-if="item.owned_by"> · {{ item.owned_by }}</template></small></span></label></div>
+                  <button class="btn btn-primary" :disabled="!selectedDiscovered.length || saving" @click="importDiscovered">注册所选模型（{{ selectedDiscovered.length }}）</button>
+                </div>
+              </div>
             </div>
-            <div class="modal-foot">
-              <button class="btn" @click="modal = ''">取消</button>
-              <button class="btn btn-primary" :disabled="saving" @click="saveProvider">保存</button>
+            <div class="modal-foot record-actions">
+              <button v-if="editingProviderId" class="btn btn-danger danger-zone" @click="removeProvider(editingProviderId)"><Icon name="trash" :size="13" />删除供应商</button>
+              <button class="btn" @click="closeModal">取消</button>
+              <button class="btn btn-primary" :disabled="saving" @click="saveProvider()">保存</button>
             </div>
           </template>
 
           <template v-else-if="modal === 'model'">
-            <div class="modal-head"><h2>注册模型</h2><button class="icon-btn" @click="modal = ''"><Icon name="x" :size="16" /></button></div>
+            <div class="modal-head"><h2>{{ editingModelId ? '编辑模型' : '注册模型' }}</h2><button class="icon-btn" @click="closeModal"><Icon name="x" :size="16" /></button></div>
             <div class="modal-body">
               <label class="field">
                 <span>供应商 *</span>
@@ -449,25 +577,28 @@ onMounted(loadAll)
                 <label class="field">
                   <span>能力</span>
                   <select v-model="modelForm.capability">
-                    <option v-for="c in capabilities" :key="c" :value="c">{{ c }}</option>
+                    <option v-for="c in capabilities" :key="c.value" :value="c.value">{{ c.label }}</option>
                   </select>
                 </label>
-                <label class="field"><span>上下文窗口</span><input v-model.number="modelForm.context_window" type="number" /></label>
+                <label class="field"><span>上下文窗口</span><select v-model.number="modelForm.context_window"><option :value="32768">32K tokens</option><option :value="65536">64K tokens</option><option :value="131072">128K tokens</option><option :value="262144">256K tokens</option><option :value="524288">512K tokens</option><option :value="1048576">1M tokens</option><option v-if="![32768, 65536, 131072, 262144, 524288, 1048576].includes(modelForm.context_window)" :value="modelForm.context_window">{{ modelForm.context_window.toLocaleString() }} tokens（当前值）</option></select></label>
               </div>
               <div class="two">
                 <label class="field"><span>输入价（元/百万 token）</span><input v-model.number="modelForm.input_price" type="number" step="0.01" /></label>
                 <label class="field"><span>输出价（元/百万 token）</span><input v-model.number="modelForm.output_price" type="number" step="0.01" /></label>
               </div>
+              <label class="check"><input v-model="modelForm.supports_vision" type="checkbox" /> 支持图片输入（用于聊天 / Agent 的截图和图像理解）</label>
+              <label class="check"><input v-model="modelForm.enabled" type="checkbox" /> 启用该模型</label>
               <label class="check"><input v-model="modelForm.is_default" type="checkbox" /> 设为该能力默认模型</label>
             </div>
-            <div class="modal-foot">
-              <button class="btn" @click="modal = ''">取消</button>
+            <div class="modal-foot record-actions">
+              <button v-if="editingModelId" class="btn btn-danger danger-zone" @click="removeModel(editingModelId)"><Icon name="trash" :size="13" />删除模型</button>
+              <button class="btn" @click="closeModal">取消</button>
               <button class="btn btn-primary" :disabled="saving" @click="saveModel">保存</button>
             </div>
           </template>
 
           <template v-else>
-            <div class="modal-head"><h2>新增配额</h2><button class="icon-btn" @click="modal = ''"><Icon name="x" :size="16" /></button></div>
+            <div class="modal-head"><h2>{{ editingQuotaId ? '编辑配额' : '新增配额' }}</h2><button class="icon-btn" @click="closeModal"><Icon name="x" :size="16" /></button></div>
             <div class="modal-body">
               <div class="two">
                 <label class="field">
@@ -499,9 +630,11 @@ onMounted(loadAll)
                   <option value="warn">仅告警放行</option>
                 </select>
               </label>
+              <label class="check"><input v-model="quotaForm.enabled" type="checkbox" /> 启用该配额策略</label>
             </div>
-            <div class="modal-foot">
-              <button class="btn" @click="modal = ''">取消</button>
+            <div class="modal-foot record-actions">
+              <button v-if="editingQuotaId" class="btn btn-danger danger-zone" @click="removeQuota(editingQuotaId)"><Icon name="trash" :size="13" />删除配额</button>
+              <button class="btn" @click="closeModal">取消</button>
               <button class="btn btn-primary" :disabled="saving" @click="saveQuota">保存</button>
             </div>
           </template>
@@ -516,6 +649,9 @@ onMounted(loadAll)
 </template>
 
 <style scoped>
+.danger-zone { margin-right: auto; }
+.btn-danger { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
+.record-actions { position: sticky; bottom: 0; background: var(--bg-surface); }
 .head-actions {
   display: flex;
   gap: 8px;
@@ -702,6 +838,21 @@ onMounted(loadAll)
   box-shadow: var(--shadow-lg);
   animation: pop-in var(--dur-base) var(--ease-standard);
 }
+
+.provider-modal { width: min(680px, 100%); max-height: 90vh; overflow-y: auto; }
+.discovery-block { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-subtle); }
+.discovery-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.discovery-head > div { display: flex; flex-direction: column; gap: 4px; }
+.discovery-head b { font-size: var(--text-sm); }
+.discovery-head span { color: var(--text-tertiary); font-size: var(--text-xs); }
+.discovery-head .btn { display: inline-flex; align-items: center; gap: 5px; }
+.discovery-results { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-subtle); }
+.discovery-list { max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.discovery-list > label { display: flex; align-items: center; gap: 9px; padding: 8px; border-radius: var(--radius-md); background: var(--bg-surface); }
+.discovery-list > label > span { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.discovery-list b { overflow: hidden; font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
+.discovery-list small { overflow: hidden; color: var(--text-tertiary); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.discovery-list input { accent-color: var(--accent); }
 
 .modal-head {
   display: flex;

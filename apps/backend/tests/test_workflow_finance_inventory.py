@@ -175,7 +175,26 @@ async def test_finance_voucher_flow(client):
     )
     assert unbalanced.status_code == 422
 
-    posted = await client.post(f"/api/v1/finance/vouchers/{vid}/post", headers=headers)
+    submitted = await client.post(f"/api/v1/finance/vouchers/{vid}/submit", headers=headers)
+    assert submitted.status_code == 200
+    early_post = await client.post(f"/api/v1/finance/vouchers/{vid}/post", headers=headers)
+    assert early_post.status_code == 400
+    self_review = await client.post(f"/api/v1/finance/vouchers/{vid}/review", json={"approve": True}, headers=headers)
+    assert self_review.status_code == 409
+
+    reviewer = await client.post(
+        "/api/v1/iam/users",
+        json={"username": "accountant1", "display_name": "会计复核", "password": "password123"},
+        headers=headers,
+    )
+    reviewer_id = reviewer.json()["id"]
+    await client.post(f"/api/v1/iam/users/{reviewer_id}/roles", json={"role_code": "accountant"}, headers=headers)
+    reviewer_token = await _login(client, "accountant1", "password123")
+    reviewed = await client.post(
+        f"/api/v1/finance/vouchers/{vid}/review", json={"approve": True}, headers=_h(reviewer_token),
+    )
+    assert reviewed.status_code == 200
+    posted = await client.post(f"/api/v1/finance/vouchers/{vid}/post", headers=_h(reviewer_token))
     assert posted.status_code == 200
     assert posted.json()["status"] == "posted"
 

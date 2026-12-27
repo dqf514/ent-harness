@@ -9,6 +9,7 @@ from app.modules.iam.deps import get_actor
 from app.modules.meeting import service
 from app.modules.meeting.schemas import (
     JoinRequest,
+    JoinByCodeRequest,
     MeetingCreate,
     MeetingUpdate,
     MinutesRequest,
@@ -16,6 +17,25 @@ from app.modules.meeting.schemas import (
 )
 
 router = APIRouter(prefix="/meeting", tags=["meeting"])
+
+
+@router.get("/sso/ticket")
+async def issue_sso_ticket(actor: Actor = Depends(get_actor), db: AsyncSession = Depends(get_db)) -> dict:
+    return await service.issue_meeting_sso_ticket(db, actor)
+
+
+@router.get("/health")
+async def meeting_health(actor: Actor = Depends(get_actor)) -> dict:
+    return await service.livekit_status(actor)
+
+
+@router.post("/join-code")
+async def join_by_code(
+    payload: JoinByCodeRequest,
+    actor: Actor = Depends(get_actor),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await service.join_meeting_by_code(db, actor, payload.meeting_code, payload.password)
 
 
 @router.get("/meetings")

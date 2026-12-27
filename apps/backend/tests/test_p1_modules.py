@@ -48,6 +48,12 @@ async def test_crm_customer_lifecycle(client):
     assert stats.json()["customers"] == 1
 
     deleted = await client.delete(f"/api/v1/crm/customers/{cid}", headers=headers)
+    assert deleted.status_code == 409
+    assert deleted.json()["code"] == "customer_has_activity"
+
+    followup_deleted = await client.delete(f"/api/v1/crm/followups/{followup.json()['id']}", headers=headers)
+    assert followup_deleted.status_code == 200
+    deleted = await client.delete(f"/api/v1/crm/customers/{cid}", headers=headers)
     assert deleted.status_code == 200
 
 

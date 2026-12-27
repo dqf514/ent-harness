@@ -2,7 +2,11 @@
 import { onMounted, ref } from 'vue'
 
 import { api, ApiError } from '../api/client'
+import AttachmentPanel from '../components/AttachmentPanel.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import Icon from '../components/Icon.vue'
+import { copyText, type ContextMenuItem } from '../utils/contextMenu'
+import { setOperationStatus } from '../stores/status'
 
 interface Customer {
   id: string
@@ -39,7 +43,10 @@ interface CustomerDetail {
   customer: Customer
   followups: FollowUp[]
   opportunities: Opportunity[]
-  tasks: { id: string; title: string; status: string; due_date: string }[]
+  tasks: { id: string; title: string; description?: string; status: string; due_date: string; source?: string }[]
+  sales_contracts?: { id: string; contract_no: string; title: string; amount: number; status: string; end_date: string }[]
+  sales_invoices?: { id: string; invoice_no: string; amount: number; status: string; due_date: string }[]
+  sales_receipts?: { id: string; receipt_no: string; amount: number; status: string; receipt_date: string }[]
 }
 
 interface Stats {
@@ -58,6 +65,7 @@ const statusOptions = [
 ]
 const statusLabel: Record<string, string> = { lead: '潜在客户', active: '合作中', inactive: '已流失' }
 const statusTone: Record<string, string> = { lead: 'chip-accent', active: 'chip-success', inactive: 'chip-neutral' }
+const stageLabels: Record<string, string> = { lead: '初步接洽', qualified: '已确认需求', proposal: '方案报价', negotiation: '商务谈判', won: '赢单', lost: '输单' }
 
 const customers = ref<Customer[]>([])
 const total = ref(0)
@@ -70,22 +78,28 @@ const detail = ref<CustomerDetail | null>(null)
 const detailLoading = ref(false)
 const followupText = ref('')
 const followupNext = ref('')
+const opportunityForm = ref({ title: '', amount: 0, expected_close_date: '' })
 
-const showCreate = ref(false)
+const showCreate = ref(false), editingCustomerId = ref('')
 const createForm = ref({
   name: '',
   industry: '',
   contact_name: '',
   contact_phone: '',
+  contact_email: '',
   status: 'lead',
   is_private: false,
   notes: '',
 })
+const activityEditor = ref<'followup' | 'opportunity' | 'task' | null>(null), activityId = ref('')
+const activityForm = ref({ content: '', next_step: '', title: '', amount: 0, stage: 'lead', expected_close_date: '', description: '', due_date: '', status: 'open' })
+const confirmDelete = ref<{ title: string; message: string; path: string; after: 'customer' | 'activity' } | null>(null), deleting = ref(false)
 const saving = ref(false)
 const toast = ref('')
 
 function notify(message: string): void {
   toast.value = message
+  setOperationStatus(message, 'success')
   window.setTimeout(() => (toast.value = ''), 2200)
 }
 
@@ -122,7 +136,7 @@ function setStatus(value: string): void {
 async function openDetail(id: string): Promise<void> {
   detailLoading.value = true
   try {
-    detail.value = await api<CustomerDetail>(`/crm/customers/${id}`)
+    detail.value = await api<CustomerDetail>(`/crm/customers/${id}/360`)
   } catch (exc) {
     error.value = exc instanceof ApiError ? exc.message : '加载客户详情失败'
   } finally {
@@ -130,20 +144,93 @@ async function openDetail(id: string): Promise<void> {
   }
 }
 
-async function createCustomer(): Promise<void> {
+function openCustomerForm(customer?: Customer): void {
+  editingCustomerId.value = customer?.id || ''
+  createForm.value = customer ? {
+    name: customer.name, industry: customer.industry, contact_name: customer.contact_name,
+    contact_phone: customer.contact_phone, contact_email: customer.contact_email,
+    status: customer.status, is_private: customer.is_private, notes: customer.notes,
+  } : { name: '', industry: '', contact_name: '', contact_phone: '', contact_email: '', status: 'lead', is_private: false, notes: '' }
+  showCreate.value = true
+}
+
+async function saveCustomer(): Promise<void> {
   if (!createForm.value.name.trim() || saving.value) return
   saving.value = true
   try {
-    await api<Customer>('/crm/customers', { method: 'POST', body: JSON.stringify(createForm.value) })
+    const editing = Boolean(editingCustomerId.value)
+    await api<Customer>(editing ? `/crm/customers/${editingCustomerId.value}` : '/crm/customers', { method: editing ? 'PATCH' : 'POST', body: JSON.stringify(createForm.value) })
     showCreate.value = false
-    createForm.value = { name: '', industry: '', contact_name: '', contact_phone: '', status: 'lead', is_private: false, notes: '' }
-    notify('客户已创建')
+    editingCustomerId.value = ''
+    notify(editing ? '客户资料已更新' : '客户已创建')
     await Promise.all([load(), loadStats()])
+    if (editing && detail.value) await openDetail(detail.value.customer.id)
   } catch (exc) {
-    error.value = exc instanceof ApiError ? exc.message : '创建失败'
+    error.value = exc instanceof ApiError ? exc.message : '保存失败'
   } finally {
     saving.value = false
   }
+}
+
+function openActivityEditor(kind: 'followup' | 'opportunity' | 'task', item: FollowUp | Opportunity | CustomerDetail['tasks'][number]): void {
+  activityId.value = item.id
+  activityEditor.value = kind
+  if (kind === 'followup') {
+    const row = item as FollowUp
+    activityForm.value = { ...activityForm.value, content: row.content, next_step: row.next_step }
+  } else if (kind === 'opportunity') {
+    const row = item as Opportunity
+    activityForm.value = { ...activityForm.value, title: row.title, amount: row.amount, stage: row.stage, expected_close_date: row.expected_close_date }
+  } else {
+    const row = item as CustomerDetail['tasks'][number]
+    activityForm.value = { ...activityForm.value, title: row.title, description: row.description || '', due_date: row.due_date, status: row.status }
+  }
+}
+
+async function saveActivity(): Promise<void> {
+  if (!activityEditor.value || saving.value) return
+  saving.value = true
+  try {
+    const kind = activityEditor.value
+    const path = kind === 'followup' ? `/crm/followups/${activityId.value}` : kind === 'opportunity' ? `/crm/opportunities/${activityId.value}` : `/crm/tasks/${activityId.value}`
+    const payload = kind === 'followup' ? { content: activityForm.value.content, next_step: activityForm.value.next_step } : kind === 'opportunity' ? { title: activityForm.value.title, amount: activityForm.value.amount, stage: activityForm.value.stage, expected_close_date: activityForm.value.expected_close_date } : { title: activityForm.value.title, description: activityForm.value.description, due_date: activityForm.value.due_date, status: activityForm.value.status }
+    await api(path, { method: 'PATCH', body: JSON.stringify(payload) })
+    activityEditor.value = null
+    notify('记录已更新')
+    if (detail.value) await openDetail(detail.value.customer.id)
+    await loadStats()
+  } catch (exc) { error.value = exc instanceof ApiError ? exc.message : '保存失败' } finally { saving.value = false }
+}
+
+function askDeleteCustomer(): void {
+  if (!editingCustomerId.value) return
+  confirmDelete.value = { title: '删除客户', message: `确定删除“${createForm.value.name}”吗？\n有跟进、商机、合同、发票、收款或附件时不能删除，建议将状态改为“已流失”。`, path: `/crm/customers/${editingCustomerId.value}`, after: 'customer' }
+}
+
+function askDeleteActivity(): void {
+  if (!activityEditor.value) return
+  const label = activityEditor.value === 'followup' ? '跟进记录' : activityEditor.value === 'opportunity' ? '商机' : '任务'
+  const path = activityEditor.value === 'followup' ? `/crm/followups/${activityId.value}` : activityEditor.value === 'opportunity' ? `/crm/opportunities/${activityId.value}` : `/crm/tasks/${activityId.value}`
+  confirmDelete.value = { title: `删除${label}`, message: `确定删除这条${label}吗？\n被合同引用的商机和流程生成的任务不能删除。`, path, after: 'activity' }
+}
+
+async function removeRecord(): Promise<void> {
+  if (!confirmDelete.value || deleting.value) return
+  deleting.value = true
+  const action = confirmDelete.value
+  try {
+    await api(action.path, { method: 'DELETE' })
+    confirmDelete.value = null
+    if (action.after === 'customer') {
+      showCreate.value = false; editingCustomerId.value = ''; detail.value = null
+      await Promise.all([load(), loadStats()])
+    } else {
+      activityEditor.value = null
+      if (detail.value) await openDetail(detail.value.customer.id)
+      await loadStats()
+    }
+    notify('记录已删除')
+  } catch (exc) { confirmDelete.value = null; error.value = exc instanceof ApiError ? exc.message : '删除失败' } finally { deleting.value = false }
 }
 
 async function addFollowup(): Promise<void> {
@@ -160,6 +247,30 @@ async function addFollowup(): Promise<void> {
   } catch (exc) {
     error.value = exc instanceof ApiError ? exc.message : '记录失败'
   }
+}
+
+async function addOpportunity(): Promise<void> {
+  if (!detail.value || !opportunityForm.value.title.trim() || opportunityForm.value.amount <= 0) return
+  try {
+    await api(`/crm/customers/${detail.value.customer.id}/opportunities`, {
+      method: 'POST', body: JSON.stringify({ ...opportunityForm.value, stage: 'lead' }),
+    })
+    opportunityForm.value = { title: '', amount: 0, expected_close_date: '' }
+    notify('商机已创建，可在销售合同中关联')
+    await openDetail(detail.value.customer.id)
+    await loadStats()
+  } catch (exc) {
+    error.value = exc instanceof ApiError ? exc.message : '创建商机失败'
+  }
+}
+
+function customerMenu(customer: Customer): ContextMenuItem[] {
+  return [
+    { id: 'open', label: '打开客户 360', icon: 'users', action: () => openDetail(customer.id) },
+    { id: 'edit', label: '浏览与编辑客户', icon: 'edit', action: () => openCustomerForm(customer) },
+    { id: 'followup', label: '记录跟进', icon: 'edit', action: async () => { await openDetail(customer.id); followupText.value = '' } },
+    { id: 'copy', label: '复制客户名称', icon: 'copy', action: () => copyText(customer.name) },
+  ]
 }
 
 function money(value: number): string {
@@ -179,7 +290,7 @@ onMounted(() => {
         <h1 class="page-title">客户</h1>
         <p class="page-subtitle">客户、跟进、商机与任务统一在一个视图里；AI 助手可查询，写操作走审批</p>
       </div>
-      <button class="btn btn-primary" @click="showCreate = true">
+      <button class="btn btn-primary" @click="openCustomerForm()">
         <Icon name="users" :size="15" />
         新建客户
       </button>
@@ -239,7 +350,7 @@ onMounted(() => {
           <div>标签</div>
           <div class="right">操作</div>
         </div>
-        <button v-for="c in customers" :key="c.id" class="row row-data" @click="openDetail(c.id)">
+        <button v-for="c in customers" :key="c.id" class="row row-data" v-contextmenu="customerMenu(c)" @click="openDetail(c.id)">
           <div class="name-cell">
             <span class="avatar">{{ c.name.slice(0, 1) }}</span>
             <span class="name-main">
@@ -278,7 +389,7 @@ onMounted(() => {
                   </span>
                 </div>
               </div>
-              <button class="icon-btn" @click="detail = null"><Icon name="x" :size="16" /></button>
+              <div class="drawer-actions"><button class="btn btn-sm" @click="openCustomerForm(detail.customer)"><Icon name="edit" :size="13" />编辑客户</button><button class="icon-btn" @click="detail = null"><Icon name="x" :size="16" /></button></div>
             </div>
             <div class="drawer-body">
               <section class="block">
@@ -301,31 +412,58 @@ onMounted(() => {
                 <div v-if="!detail.followups.length" class="empty-line">还没有跟进记录</div>
                 <div v-for="f in detail.followups" :key="f.id" class="timeline">
                   <div class="dot" />
-                  <div>
+                  <button class="timeline-content" @click="openActivityEditor('followup', f)">
                     <div class="timeline-text">{{ f.content }}</div>
                     <div v-if="f.next_step" class="timeline-next">下一步：{{ f.next_step }}</div>
-                    <div class="timeline-time">{{ f.created_at?.slice(0, 16).replace('T', ' ') }}</div>
-                  </div>
+                    <div class="timeline-time">{{ f.created_at?.slice(0, 16).replace('T', ' ') }} · 点击编辑</div>
+                  </button>
                 </div>
               </section>
 
               <section class="block">
                 <div class="block-title">商机 <span class="faint">· {{ detail.opportunities.length }}</span></div>
+                <div class="composer opportunity-form">
+                  <input v-model="opportunityForm.title" placeholder="商机名称" />
+                  <div class="composer-row"><input v-model.number="opportunityForm.amount" type="number" min="0" placeholder="预计金额" /><input v-model="opportunityForm.expected_close_date" type="date" /><button class="btn btn-sm" @click="addOpportunity">新增</button></div>
+                </div>
                 <div v-if="!detail.opportunities.length" class="empty-line">暂无商机</div>
-                <div v-for="o in detail.opportunities" :key="o.id" class="mini-row">
-                  <span>{{ o.title }}</span>
+                <button v-for="o in detail.opportunities" :key="o.id" class="mini-row record-link" @click="openActivityEditor('opportunity', o)">
+                  <span>{{ o.title }}<small class="faint">{{ stageLabels[o.stage] || o.stage }} · 点击编辑</small></span>
                   <span class="num">{{ money(o.amount) }}</span>
+                </button>
+              </section>
+
+              <section v-if="detail.sales_contracts?.length" class="block">
+                <div class="block-title">销售合同与履约 <span class="faint">· {{ detail.sales_contracts.length }}</span></div>
+                <div v-for="contract in detail.sales_contracts" :key="contract.id" class="mini-row">
+                  <span>{{ contract.title }}<small class="faint">{{ contract.contract_no }} · {{ contract.status }}</small></span>
+                  <span class="num">{{ money(contract.amount) }}</span>
+                </div>
+              </section>
+              <section v-if="detail.sales_invoices?.length" class="block">
+                <div class="block-title">发票 <span class="faint">· {{ detail.sales_invoices.length }}</span></div>
+                <div v-for="invoice in detail.sales_invoices" :key="invoice.id" class="mini-row">
+                  <span>{{ invoice.invoice_no }}<small class="faint">到期 {{ invoice.due_date }}</small></span>
+                  <span class="num">{{ money(invoice.amount) }}</span>
+                </div>
+              </section>
+              <section v-if="detail.sales_receipts?.length" class="block">
+                <div class="block-title">收款 <span class="faint">· {{ detail.sales_receipts.length }}</span></div>
+                <div v-for="receipt in detail.sales_receipts" :key="receipt.id" class="mini-row">
+                  <span>{{ receipt.receipt_no }}<small class="faint">{{ receipt.receipt_date }}</small></span>
+                  <span class="num">{{ money(receipt.amount) }}</span>
                 </div>
               </section>
 
               <section class="block">
                 <div class="block-title">任务 <span class="faint">· {{ detail.tasks.length }}</span></div>
                 <div v-if="!detail.tasks.length" class="empty-line">暂无任务</div>
-                <div v-for="t in detail.tasks" :key="t.id" class="mini-row">
-                  <span :class="{ done: t.status === 'done' }">{{ t.title }}</span>
+                <button v-for="t in detail.tasks" :key="t.id" class="mini-row record-link" @click="openActivityEditor('task', t)">
+                  <span :class="{ done: t.status === 'done' }">{{ t.title }}<small class="faint">{{ t.source === 'manual' || !t.source ? '手动任务' : '流程任务' }} · 点击编辑</small></span>
                   <span class="faint">{{ t.status === 'done' ? '已完成' : t.due_date || '无截止' }}</span>
-                </div>
+                </button>
               </section>
+              <AttachmentPanel :resource-type="'crm_customer'" :resource-id="detail.customer.id" title="客户附件" category="customer" />
             </div>
           </template>
           <div v-else class="state">加载中…</div>
@@ -338,7 +476,7 @@ onMounted(() => {
       <div v-if="showCreate" class="modal-backdrop" @mousedown.self="showCreate = false">
         <div class="modal">
           <div class="modal-head">
-            <h2>新建客户</h2>
+            <h2>{{ editingCustomerId ? '浏览与编辑客户' : '新建客户' }}</h2>
             <button class="icon-btn" @click="showCreate = false"><Icon name="x" :size="16" /></button>
           </div>
           <div class="modal-body">
@@ -358,18 +496,36 @@ onMounted(() => {
               <label class="field"><span>联系人</span><input v-model="createForm.contact_name" /></label>
               <label class="field"><span>电话</span><input v-model="createForm.contact_phone" /></label>
             </div>
+            <label class="field"><span>邮箱</span><input v-model="createForm.contact_email" type="email" /></label>
             <label class="field"><span>备注</span><textarea v-model="createForm.notes" rows="2" /></label>
             <label class="check"><input v-model="createForm.is_private" type="checkbox" /> 私有客户（仅负责人可见）</label>
           </div>
-          <div class="modal-foot">
+          <div class="modal-foot record-actions">
+            <button v-if="editingCustomerId" class="btn btn-danger danger-zone" @click="askDeleteCustomer"><Icon name="trash" :size="13" />删除客户</button>
             <button class="btn" @click="showCreate = false">取消</button>
-            <button class="btn btn-primary" :disabled="!createForm.name.trim() || saving" @click="createCustomer">
-              {{ saving ? '创建中…' : '创建客户' }}
+            <button class="btn btn-primary" :disabled="!createForm.name.trim() || saving" @click="saveCustomer">
+              {{ saving ? '保存中…' : editingCustomerId ? '保存修改' : '创建客户' }}
             </button>
           </div>
         </div>
       </div>
     </Teleport>
+
+    <Teleport to="body">
+      <div v-if="activityEditor" class="modal-backdrop" @mousedown.self="activityEditor = null">
+        <div class="modal">
+          <div class="modal-head"><h2>编辑{{ activityEditor === 'followup' ? '跟进记录' : activityEditor === 'opportunity' ? '商机' : '任务' }}</h2><button class="icon-btn" @click="activityEditor = null"><Icon name="x" :size="16" /></button></div>
+          <div class="modal-body">
+            <template v-if="activityEditor === 'followup'"><label class="field"><span>沟通内容</span><textarea v-model="activityForm.content" rows="5" /></label><label class="field"><span>下一步</span><textarea v-model="activityForm.next_step" rows="2" /></label></template>
+            <template v-else-if="activityEditor === 'opportunity'"><label class="field"><span>商机名称</span><input v-model="activityForm.title" /></label><div class="two"><label class="field"><span>预计金额</span><input v-model.number="activityForm.amount" type="number" min="0" /></label><label class="field"><span>预计成交日</span><input v-model="activityForm.expected_close_date" type="date" /></label></div><label class="field"><span>商机阶段</span><select v-model="activityForm.stage"><option v-for="(label, value) in stageLabels" :key="value" :value="value">{{ label }}</option></select></label></template>
+            <template v-else><label class="field"><span>任务标题</span><input v-model="activityForm.title" /></label><label class="field"><span>任务说明</span><textarea v-model="activityForm.description" rows="3" /></label><div class="two"><label class="field"><span>截止日期</span><input v-model="activityForm.due_date" type="date" /></label><label class="field"><span>状态</span><select v-model="activityForm.status"><option value="open">待处理</option><option value="done">已完成</option></select></label></div></template>
+          </div>
+          <div class="modal-foot record-actions"><button class="btn btn-danger danger-zone" @click="askDeleteActivity"><Icon name="trash" :size="13" />删除</button><button class="btn" @click="activityEditor = null">取消</button><button class="btn btn-primary" :disabled="saving" @click="saveActivity">保存修改</button></div>
+        </div>
+      </div>
+    </Teleport>
+
+    <ConfirmDialog v-if="confirmDelete" :title="confirmDelete.title" :message="confirmDelete.message" :busy="deleting" @cancel="confirmDelete = null" @confirm="removeRecord" />
 
     <Transition name="toast">
       <div v-if="toast" class="toast">{{ toast }}</div>
@@ -738,6 +894,16 @@ onMounted(() => {
   font-size: var(--text-xs);
   color: var(--text-tertiary);
 }
+
+.drawer-actions { display: flex; align-items: center; gap: 7px; }
+.timeline-content { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text-primary); text-align: left; }
+.timeline-content:hover .timeline-text { color: var(--accent); }
+.record-link { width: 100%; border: 0; background: transparent; color: var(--text-primary); text-align: left; }
+.record-link:hover { background: var(--bg-hover); }
+.record-link > span:first-child { display: flex; flex-direction: column; gap: 3px; }
+.record-link small { font-size: var(--text-xs); }
+.danger-zone { margin-right: auto; }
+.btn-danger { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
 
 .empty-line {
   color: var(--text-tertiary);

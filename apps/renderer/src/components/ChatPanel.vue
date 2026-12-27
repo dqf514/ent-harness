@@ -2,8 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import Icon from './Icon.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
+import FilePreviewDialog from './FilePreviewDialog.vue'
 import { useChatStore, type ChatMessage, type ChatUser } from '../stores/chat'
 import { useSessionStore } from '../stores/session'
+import { copyText, type ContextMenuItem } from '../utils/contextMenu'
 import {
   dateSeparator,
   formatBytes,
@@ -19,7 +22,7 @@ const meId = computed(() => chat.meId || session.actor?.user_id || '')
 
 const search = ref('')
 const filter = ref<'all' | 'direct' | 'group' | 'unread'>('all')
-const infoOpen = ref(false)
+const infoOpen = ref(false), confirmHide = ref(false), hiding = ref(false)
 const composer = ref('')
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const messagesRef = ref<HTMLElement | null>(null)
@@ -28,8 +31,9 @@ const editingId = ref('')
 const editText = ref('')
 const emojiOpen = ref(false)
 const uploadInput = ref<HTMLInputElement | null>(null)
-const uploading = ref(false)
+const uploading = ref(false), dragActive = ref(false)
 const previewImage = ref('')
+const filePreview = ref<{ url: string; name: string } | null>(null)
 const errorMsg = ref('')
 let errorTimer: number | null = null
 
@@ -279,10 +283,12 @@ function scrollToMessage(id: string): void {
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
-async function onFilesPicked(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const files = Array.from(input.files || [])
-  input.value = ''
+function openAttachment(att: { url: string; name: string }, image = false): void {
+  if (image && !window.entDesktop?.openFile) previewImage.value = att.url
+  else filePreview.value = { url: att.url, name: att.name }
+}
+
+async function sendFiles(files: File[]): Promise<void> {
   if (!files.length) return
   uploading.value = true
   try {
@@ -302,6 +308,18 @@ async function onFilesPicked(event: Event): Promise<void> {
   } finally {
     uploading.value = false
   }
+}
+
+function onDrop(event: DragEvent): void {
+  dragActive.value = false
+  void sendFiles(Array.from(event.dataTransfer?.files || []))
+}
+
+async function onFilesPicked(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ''
+  await sendFiles(files)
 }
 
 function openNewChat(): void {
@@ -385,6 +403,34 @@ async function removeMember(u: ChatUser): Promise<void> {
   }
 }
 
+async function hideConversation(): Promise<void> {
+  if (hiding.value) return
+  hiding.value = true
+  try {
+    await chat.hideActiveConversation()
+    confirmHide.value = false
+    infoOpen.value = false
+  } catch (err) { showError(err) } finally { hiding.value = false }
+}
+
+function messageMenu(msg: ChatMessage): ContextMenuItem[] {
+  return [
+    { id: 'reply', label: '回复', icon: 'corner-down-left', action: () => setReply(msg) },
+    { id: 'copy', label: '复制文本', icon: 'copy', disabled: !msg.content, action: () => copyText(msg.content) },
+    ...(msg.attachments.length ? [{ id: 'attachments', label: '打开附件', icon: 'paperclip', children: msg.attachments.map(att => ({ id: att.url, label: att.name, icon: 'file-text', action: () => openAttachment(att) })) }] : []),
+    ...(msg.sender_id === meId.value && msg.content_type === 'text' && !msg.deleted ? [{ id: 'edit', label: '编辑消息', icon: 'edit', action: () => startEdit(msg) }] : []),
+    ...((msg.sender_id === meId.value || isOwner.value) && !msg.deleted ? [{ id: 'recall', label: '撤回消息', icon: 'trash', danger: true, action: () => recall(msg) }] : []),
+  ]
+}
+
+function conversationMenu(conv: any): ContextMenuItem[] {
+  return [
+    { id: 'open', label: '打开会话', icon: 'inbox', action: () => openConv(conv.id) },
+    { id: 'info', label: '会话信息', icon: 'panel-right', action: () => { openConv(conv.id); infoOpen.value = true } },
+    { id: 'copy', label: '复制会话名称', icon: 'copy', action: () => copyText(conv.name) },
+  ]
+}
+
 function replySnippet(msg: ChatMessage): string {
   if (!msg.reply) return ''
   if (msg.reply.deleted) return '消息已撤回'
@@ -408,7 +454,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="chat-shell">
+  <div class="chat-shell" :class="{ 'drag-active': dragActive }" @dragover.prevent="dragActive = true" @dragleave.prevent="dragActive = false" @drop.prevent="onDrop">
+    <div v-if="dragActive" class="chat-drop-overlay">释放以发送多个附件</div>
     <!-- 会话列表 -->
     <aside class="conv-panel">
       <div class="conv-head">
@@ -441,6 +488,7 @@ onBeforeUnmount(() => {
           class="conv-item"
           :class="{ active: conv.id === chat.activeId }"
           @click="openConv(conv.id)"
+          v-contextmenu="conversationMenu(conv)"
         >
           <span class="avatar" :class="[toneClass(conv.name), { group: conv.type === 'group' }]">
             {{ conv.name.slice(0, 1) }}
@@ -505,7 +553,7 @@ onBeforeUnmount(() => {
               <span>{{ dateSeparator(msg.created_at) }}</span>
             </div>
             <div v-if="msg.content_type === 'system'" class="sys-msg">{{ msg.content }}</div>
-            <div v-else class="msg-row" :class="{ mine: msg.sender_id === meId }" :data-msg-id="msg.id">
+            <div v-else class="msg-row" :class="{ mine: msg.sender_id === meId }" :data-msg-id="msg.id" v-contextmenu="messageMenu(msg)">
               <span
                 v-if="msg.sender_id !== meId"
                 class="msg-avatar"
@@ -545,7 +593,7 @@ onBeforeUnmount(() => {
                           :src="att.url"
                           :alt="att.name"
                           class="msg-image"
-                          @click="previewImage = att.url"
+                          @click="openAttachment(att, true)"
                         />
                       </div>
                       <div v-if="msg.content" class="msg-bubble" v-html="renderMsg(msg)" />
@@ -556,7 +604,7 @@ onBeforeUnmount(() => {
                         <span class="file-name">{{ msg.attachments[0]?.name }}</span>
                         <span class="file-size">{{ formatBytes(msg.attachments[0]?.size || 0) }}</span>
                       </span>
-                      <a class="file-dl" :href="msg.attachments[0]?.url" :download="msg.attachments[0]?.name">下载</a>
+                      <button class="file-dl" @click="openAttachment(msg.attachments[0])">打开</button>
                     </div>
                     <div v-else class="msg-bubble" v-html="renderMsg(msg)" />
                   </template>
@@ -705,9 +753,8 @@ onBeforeUnmount(() => {
           </div>
         </template>
       </div>
+      <div class="info-danger-zone"><button class="btn btn-danger" @click="confirmHide = true"><Icon name="trash" :size="13" />从我的列表删除</button><p>仅隐藏当前账号的会话入口，不删除其他成员的消息；收到新消息时会重新出现。</p></div>
     </aside>
-
-    <!-- 新建会话 -->
     <Teleport to="body">
       <div v-if="showNew" class="modal-backdrop" @mousedown.self="showNew = false">
         <div class="modal">
@@ -757,6 +804,9 @@ onBeforeUnmount(() => {
       </div>
     </Teleport>
 
+    <ConfirmDialog v-if="confirmHide" title="从我的列表删除会话" message="只会隐藏当前账号的会话入口，不会删除其他成员的消息。收到新消息时会话会重新出现。" confirm-label="确认移除" :busy="hiding" @cancel="confirmHide = false" @confirm="hideConversation" />
+    <FilePreviewDialog :file="filePreview" @close="filePreview = null" />
+
     <Teleport to="body">
       <div v-if="previewImage" class="img-preview" @click="previewImage = ''">
         <img :src="previewImage" alt="预览" />
@@ -770,7 +820,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.chat-drop-overlay { position: absolute; inset: 0; z-index: 40; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: var(--radius-lg); background: var(--accent-soft); color: var(--accent); font-size: 15px; pointer-events: none; }
+
 .chat-shell {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -1397,11 +1450,22 @@ onBeforeUnmount(() => {
 .file-dl {
   flex: none;
   padding: 4px 10px;
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  border: 1px solid currentColor;
+  background: var(--bg-surface);
+  color: var(--accent);
   font-size: var(--text-xs);
   font-weight: 600;
+  cursor: pointer;
 }
+
+.msg-row.mine .file-dl {
+  border-color: transparent;
+  background: var(--accent-contrast);
+  color: var(--accent);
+}
+
+.file-dl:hover { filter: brightness(0.96); }
 
 .msg-foot {
   display: flex;
@@ -1634,6 +1698,11 @@ onBeforeUnmount(() => {
 .hidden-input {
   display: none;
 }
+
+.info-danger-zone { flex: none; padding: 14px 16px; border-top: 1px solid var(--border); background: var(--bg-surface); }
+.info-danger-zone .btn { width: 100%; }
+.info-danger-zone p { margin: 8px 0 0; color: var(--text-tertiary); font-size: 10px; line-height: 1.6; }
+.btn-danger { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
 
 /* -------- info panel -------- */
 .info-panel {

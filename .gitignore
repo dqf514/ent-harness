@@ -26,14 +26,17 @@ Thumbs.db
 
 # local temp
 .tmp/
+deploy/meeting-sso.env
 
 # dsh 运行时生成物（profile 保留在 git 中）
 dsh/patches/
 dsh/workspace/
 dsh/home/sessions/
 dsh/home/storages/
+dsh/home/attachments/
 dsh/home/.anonymous-user-id
 
 # electron
 release/
+release-*/
 out/

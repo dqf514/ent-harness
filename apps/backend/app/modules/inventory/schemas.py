@@ -9,19 +9,20 @@ class MaterialCreate(BaseModel):
     spec: str = ""
     unit: str = ""
     category: str = ""
-    stock_qty: float = 0.0
-    safety_stock: float = 0.0
-    unit_price: float = 0.0
+    stock_qty: float = Field(default=0.0, ge=0)
+    safety_stock: float = Field(default=0.0, ge=0)
+    unit_price: float = Field(default=0.0, ge=0)
 
 
 class MaterialUpdate(BaseModel):
-    name: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=200)
     spec: str | None = None
     unit: str | None = None
     category: str | None = None
-    stock_qty: float | None = None
-    safety_stock: float | None = None
-    unit_price: float | None = None
+    stock_qty: float | None = Field(default=None, ge=0)
+    safety_stock: float | None = Field(default=None, ge=0)
+    unit_price: float | None = Field(default=None, ge=0)
+    is_active: bool | None = None
 
 
 class PartnerCreate(BaseModel):
@@ -38,7 +39,28 @@ class ContractCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     partner_id: str | None = None
     crm_customer_id: str | None = None
-    amount: float = 0.0
+    amount: float = Field(default=0.0, ge=0)
     status: str = "draft"
     start_date: str = ""
     end_date: str = ""
+
+
+class PartnerUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    partner_type: str | None = None
+    contact_name: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    crm_customer_id: str | None = None
+    is_active: bool | None = None
+
+
+class ContractUpdate(BaseModel):
+    contract_no: str | None = Field(default=None, min_length=1, max_length=64)
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    partner_id: str | None = None
+    crm_customer_id: str | None = None
+    amount: float | None = Field(default=None, ge=0)
+    status: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None

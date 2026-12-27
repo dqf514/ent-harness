@@ -24,6 +24,7 @@ from app.modules.chat.schemas import (
     MessageUpdate,
 )
 from app.modules.iam.deps import get_actor
+from app.modules.iam.service import build_actor
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -124,6 +125,16 @@ async def remove_member(
     return await service.remove_member(db, actor, conv_id, user_id)
 
 
+@router.delete("/conversations/{conv_id}")
+async def hide_conversation(
+    conv_id: str,
+    actor: Actor = Depends(get_actor),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    _require_chat(actor)
+    return await service.hide_conversation(db, actor, conv_id)
+
+
 @router.get("/conversations/{conv_id}/messages")
 async def list_messages(
     conv_id: str,
@@ -216,7 +227,7 @@ async def upload_file(
     stored = f"{uuid.uuid4().hex}{safe_suffix}"
     (_upload_root() / stored).write_bytes(raw)
     mime = file.content_type or mimetypes.guess_type(original)[0] or "application/octet-stream"
-    token = create_file_token(actor.user_id)
+    token = create_file_token(actor.user_id, session_version=actor.session_version)
     return {
         "url": f"{settings.api_prefix}/chat/files/{stored}?t={token}",
         "name": original,
@@ -228,14 +239,17 @@ async def upload_file(
 
 
 @router.get("/files/{filename}")
-async def serve_file(filename: str, t: str = Query(default="")) -> FileResponse:
+async def serve_file(filename: str, t: str = Query(default=""), db: AsyncSession = Depends(get_db)) -> FileResponse:
     """文件直链：通过短时效 file 令牌校验（供 <img>/下载链接使用）。"""
     if not t:
         raise AppError("unauthorized", "缺少文件令牌", 401)
     try:
-        decode_access_token(t, audience=FILE_TOKEN_AUDIENCE)
+        payload = decode_access_token(t, audience=FILE_TOKEN_AUDIENCE)
     except jwt.PyJWTError as exc:
         raise AppError("unauthorized", "文件令牌无效或已过期", 401) from exc
+    actor = await build_actor(db, payload["sub"])
+    if actor is None or int(payload.get("sv", 0)) != actor.session_version:
+        raise AppError("unauthorized", "文件令牌已失效，请重新打开文件", 401)
     safe = Path(filename).name
     target = (_upload_root() / safe).resolve()
     if not str(target).startswith(str(_upload_root().resolve())) or not target.is_file():

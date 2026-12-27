@@ -57,7 +57,7 @@ const error = ref('')
 const toast = ref('')
 
 const modal = ref<'company' | 'dept' | 'member' | null>(null)
-const editDeptId = ref('')
+const editDeptId = ref(''), editCompanyId = ref(''), companyActive = ref(true)
 const form = ref({ name: '', code: '', parentId: '', userId: '', isPrimary: false })
 
 const canEdit = computed(() => {
@@ -147,8 +147,10 @@ function toggleExpand(id: string): void {
   expanded.value = next
 }
 
-function openCompanyModal(): void {
-  form.value = { name: '', code: '', parentId: '', userId: '', isPrimary: false }
+function openCompanyModal(company?: Company): void {
+  editCompanyId.value = company?.id || ''
+  companyActive.value = company?.is_active ?? true
+  form.value = { name: company?.name || '', code: company?.code || '', parentId: '', userId: '', isPrimary: false }
   modal.value = 'company'
 }
 
@@ -175,9 +177,9 @@ async function saveModal(): Promise<void> {
   error.value = ''
   try {
     if (modal.value === 'company') {
-      await api('/iam/org/companies', {
-        method: 'POST',
-        body: JSON.stringify({ name: form.value.name, code: form.value.code, is_active: true }),
+      await api(editCompanyId.value ? `/iam/org/companies/${editCompanyId.value}` : '/iam/org/companies', {
+        method: editCompanyId.value ? 'PUT' : 'POST',
+        body: JSON.stringify({ name: form.value.name, code: form.value.code, is_active: companyActive.value }),
       })
     } else if (modal.value === 'dept') {
       const body = {
@@ -220,6 +222,7 @@ async function deleteCompany(company: Company): Promise<void> {
   try {
     await api(`/iam/org/companies/${company.id}`, { method: 'DELETE' })
     notify('公司已删除')
+    modal.value = null
     await load()
   } catch (exc) {
     error.value = exc instanceof ApiError ? exc.message : '删除失败'
@@ -232,10 +235,20 @@ async function deleteDept(dept: Department): Promise<void> {
     await api(`/iam/org/departments/${dept.id}`, { method: 'DELETE' })
     if (selectedDeptId.value === dept.id) selectedDeptId.value = ''
     notify('部门已删除')
+    modal.value = null
     await load()
   } catch (exc) {
     error.value = exc instanceof ApiError ? exc.message : '删除失败'
   }
+}
+
+async function deleteEditingCompany(): Promise<void> {
+  const company = companies.value.find(item => item.id === editCompanyId.value)
+  if (company) await deleteCompany(company)
+}
+async function deleteEditingDept(): Promise<void> {
+  const dept = selectedCompany.value?.departments.find(item => item.id === editDeptId.value)
+  if (dept) await deleteDept(dept)
 }
 
 async function removeMember(member: Membership): Promise<void> {
@@ -268,7 +281,7 @@ onMounted(load)
         <h2 class="org-title">组织架构</h2>
         <p class="org-desc">公司、部门树与任职关系统一管理；成员权限按公司 / 部门作用域解析</p>
       </div>
-      <button v-if="canEdit" class="btn btn-primary btn-sm" @click="openCompanyModal">
+      <button v-if="canEdit" class="btn btn-primary btn-sm" @click="openCompanyModal()">
         <Icon name="plus" :size="14" />
         新建公司
       </button>
@@ -292,8 +305,8 @@ onMounted(load)
             <span class="company-name">{{ company.name }}</span>
             <span class="company-meta">{{ company.departments.length }} 个部门</span>
           </span>
-          <button v-if="canEdit" class="icon-btn small danger-hover" title="删除公司" @click.stop="deleteCompany(company)">
-            <Icon name="trash" :size="14" />
+          <button v-if="canEdit" class="icon-btn small" title="编辑公司" @click.stop="openCompanyModal(company)">
+            <Icon name="edit" :size="14" />
           </button>
         </button>
         <div v-if="!companies.length" class="state small">还没有公司，点击右上角创建</div>
@@ -327,7 +340,6 @@ onMounted(load)
           <div v-if="canEdit" class="dept-actions">
             <button class="icon-btn small" title="新建子部门" @click="openDeptModal()"><Icon name="plus" :size="14" /></button>
             <button class="icon-btn small" title="编辑部门" @click="openDeptModal(row)"><Icon name="edit" :size="14" /></button>
-            <button class="icon-btn small danger-hover" title="删除部门" @click="deleteDept(row)"><Icon name="trash" :size="14" /></button>
           </div>
         </div>
       </div>
@@ -365,13 +377,14 @@ onMounted(load)
       <div v-if="modal" class="modal-backdrop" @mousedown.self="modal = null">
         <div class="modal">
           <div class="modal-head">
-            <h2>{{ modal === 'company' ? '新建公司' : editDeptId ? '编辑部门' : modal === 'dept' ? '新建部门' : '添加部门成员' }}</h2>
+            <h2>{{ modal === 'company' ? (editCompanyId ? '编辑公司' : '新建公司') : editDeptId ? '编辑部门' : modal === 'dept' ? '新建部门' : '添加部门成员' }}</h2>
             <button class="icon-btn" @click="modal = null"><Icon name="x" :size="16" /></button>
           </div>
           <div class="modal-body">
             <template v-if="modal === 'company'">
               <label class="field"><span>公司名称 *</span><input v-model="form.name" placeholder="例如：远华科技" /></label>
               <label class="field"><span>公司编码</span><input v-model="form.code" placeholder="可选" /></label>
+              <label v-if="editCompanyId" class="check"><input v-model="companyActive" type="checkbox" />启用公司</label>
             </template>
             <template v-else-if="modal === 'dept'">
               <label class="field"><span>部门名称 *</span><input v-model="form.name" placeholder="例如：研发中心" /></label>
@@ -396,7 +409,9 @@ onMounted(load)
               <label class="check"><input v-model="form.isPrimary" type="checkbox" /> 设为该用户的主部门</label>
             </template>
           </div>
-          <div class="modal-foot">
+          <div class="modal-foot record-actions">
+            <button v-if="modal === 'company' && editCompanyId" class="btn btn-danger danger-zone" @click="deleteEditingCompany"><Icon name="trash" :size="13" />删除公司</button>
+            <button v-if="modal === 'dept' && editDeptId" class="btn btn-danger danger-zone" @click="deleteEditingDept"><Icon name="trash" :size="13" />删除部门</button>
             <button class="btn" @click="modal = null">取消</button>
             <button class="btn btn-primary" :disabled="saving || (modal === 'member' && !form.userId) || (modal !== 'member' && !form.name.trim())" @click="saveModal">
               {{ saving ? '保存中…' : '保存' }}
@@ -411,6 +426,9 @@ onMounted(load)
 </template>
 
 <style scoped>
+.record-actions { position: sticky; bottom: 0; background: var(--bg-surface); }
+.danger-zone { margin-right: auto; }
+.btn-danger { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
 .org-page { display: flex; flex-direction: column; gap: 14px; }
 .org-topbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
 .org-title { margin: 0; font-size: var(--text-lg); }

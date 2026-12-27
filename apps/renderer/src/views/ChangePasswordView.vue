@@ -14,7 +14,7 @@ const newPassword = ref('')
 const confirmation = ref('')
 const loading = ref(false)
 const error = ref('')
-const appName = computed(() => session.meta?.app.name || 'Ent Harness')
+const appName = computed(() => session.meta?.app.name || 'WorkSpace')
 const forced = computed(() => Boolean(session.actor?.must_change_password))
 
 async function submit(): Promise<void> {
@@ -49,9 +49,20 @@ async function submit(): Promise<void> {
   }
 }
 
-async function logout(): Promise<void> {
-  session.logout()
-  await router.replace('/login')
+async function cancel(): Promise<void> {
+  if (forced.value) {
+    session.logout()
+    await router.replace('/login')
+    return
+  }
+  if (window.history.state?.back) {
+    router.back()
+    return
+  }
+  const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') && !route.query.redirect.startsWith('//')
+    ? route.query.redirect
+    : '/'
+  await router.replace(redirect)
 }
 </script>
 
@@ -68,12 +79,11 @@ async function logout(): Promise<void> {
         <label class="field"><span>新密码</span><input v-model="newPassword" type="password" autocomplete="new-password" placeholder="至少 8 位，包含字母和数字" /></label>
         <label class="field"><span>确认新密码</span><input v-model="confirmation" type="password" autocomplete="new-password" /></label>
         <div v-if="error" class="form-error">{{ error }}</div>
-        <button class="btn btn-primary submit" type="submit" :disabled="loading">
+        <div class="form-actions"><button class="btn" type="button" :disabled="loading" @click="cancel">取消</button><button class="btn btn-primary submit" type="submit" :disabled="loading">
           <Icon v-if="loading" name="loader" :size="16" class="spin" />
-          {{ loading ? '正在保存…' : '保存新密码并继续' }}
-        </button>
+          {{ loading ? '正在保存…' : '确认' }}
+        </button></div>
       </form>
-      <button class="logout-link" @click="logout">退出当前账号</button>
     </section>
   </div>
 </template>
@@ -92,7 +102,7 @@ form { display: flex; flex-direction: column; gap: 15px; }
 .field input { height: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-surface); color: var(--text-primary); }
 .field input:focus { border-color: var(--accent); outline: 3px solid var(--accent-soft); }
 .form-error { padding: 9px 11px; border-radius: var(--radius-md); background: var(--danger-soft); color: var(--danger); font-size: 12px; }
-.submit { width: 100%; height: 42px; justify-content: center; margin-top: 3px; }
-.logout-link { display: block; margin: 20px auto 0; border: 0; background: transparent; color: var(--text-tertiary); font-size: 12px; }
-.logout-link:hover { color: var(--text-primary); }
+.form-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 5px; }
+.form-actions .btn { min-width: 96px; justify-content: center; }
+.submit { height: 40px; }
 </style>

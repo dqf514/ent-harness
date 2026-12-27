@@ -43,6 +43,7 @@ class AIModel(Base):
     output_price: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)  # 元 / 百万 token
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    supports_vision: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

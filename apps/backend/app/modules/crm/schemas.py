@@ -34,9 +34,16 @@ class FollowUpCreate(BaseModel):
 
 class OpportunityCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
-    amount: float = 0.0
+    amount: float = Field(default=0.0, ge=0)
     stage: str = "lead"
     expected_close_date: str = ""
+
+
+class OpportunityUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    amount: float | None = Field(default=None, ge=0)
+    stage: str | None = None
+    expected_close_date: str | None = None
 
 
 class TaskCreate(BaseModel):

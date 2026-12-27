@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import DateTime, Float, ForeignKey, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -26,6 +26,7 @@ class Material(Base):
     stock_qty: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     safety_stock: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     unit_price: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_by: Mapped[str] = mapped_column(ForeignKey("iam_users.id"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
@@ -42,6 +43,7 @@ class Partner(Base):
     phone: Mapped[str] = mapped_column(String(50), default="", nullable=False)
     email: Mapped[str] = mapped_column(String(200), default="", nullable=False)
     crm_customer_id: Mapped[str | None] = mapped_column(String(36), index=True, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 

@@ -3,9 +3,12 @@ import { computed, onMounted, ref } from 'vue'
 
 import { api, ApiError } from '../api/client'
 import Icon from '../components/Icon.vue'
+import AuditPanel from '../components/AuditPanel.vue'
 import OrgPanel from '../components/OrgPanel.vue'
 import SystemSettingsPanel from '../components/SystemSettingsPanel.vue'
+import UserTagsPanel from '../components/UserTagsPanel.vue'
 import { useSessionStore } from '../stores/session'
+import { copyText } from '../utils/contextMenu'
 
 interface RoleItem {
   id: string
@@ -32,10 +35,11 @@ interface UserItem {
   job_title: string | null
   is_active: boolean
   is_system_admin: boolean
+  must_change_password: boolean
   roles: Assignment[]
 }
 
-type Tab = 'matrix' | 'users' | 'org' | 'tokens' | 'settings'
+type Tab = 'matrix' | 'users' | 'tags' | 'org' | 'audit' | 'tokens' | 'settings'
 
 interface PersonalToken {
   id: string
@@ -51,7 +55,9 @@ const session = useSessionStore()
 const tabs: { id: Tab; label: string }[] = [
   { id: 'matrix', label: '角色权限矩阵' },
   { id: 'users', label: '用户' },
+  { id: 'tags', label: '人员标签' },
   { id: 'org', label: '组织架构' },
+  { id: 'audit', label: '审计日志' },
   { id: 'settings', label: '系统设置' },
   { id: 'tokens', label: '个人令牌' },
 ]
@@ -69,6 +75,9 @@ const assignChoice = ref<Record<string, string>>({})
 const showCreateUser = ref(false)
 const userForm = ref({ username: '', display_name: '', email: '', password: '', is_system_admin: false })
 const saving = ref(false)
+const resetTarget = ref<UserItem | null>(null)
+const resetMode = ref<'generate' | 'manual'>('generate')
+const resetPassword = ref(''), resetConfirmation = ref(''), resetResult = ref(''), resetSaving = ref(false)
 
 const tokens = ref<PersonalToken[]>([])
 const tokenName = ref('')
@@ -92,6 +101,8 @@ const domainLabels: Record<string, string> = {
   finance: '财务',
   inventory: '物料',
   people: '人事',
+  sales: '销售经营',
+  reports: '经营报告',
   meeting: '会议',
   data: '数据表',
 }
@@ -271,6 +282,56 @@ async function createUser(): Promise<void> {
   }
 }
 
+function openReset(user: UserItem): void {
+  resetTarget.value = user
+  resetMode.value = 'generate'
+  resetPassword.value = ''
+  resetConfirmation.value = ''
+  resetResult.value = ''
+  error.value = ''
+}
+function closeReset(): void {
+  resetTarget.value = null
+  resetResult.value = ''
+  resetPassword.value = ''
+  resetConfirmation.value = ''
+}
+async function resetUserPassword(): Promise<void> {
+  if (!resetTarget.value || resetSaving.value) return
+  if (resetMode.value === 'manual') {
+    if (resetPassword.value.length < 8 || !/[A-Za-z]/.test(resetPassword.value) || !/\d/.test(resetPassword.value)) {
+      error.value = '临时密码需至少 8 位，并同时包含字母和数字'
+      return
+    }
+    if (resetPassword.value !== resetConfirmation.value) {
+      error.value = '两次输入的临时密码不一致'
+      return
+    }
+  }
+  resetSaving.value = true
+  error.value = ''
+  try {
+    const result = await api<{ generated: boolean; temporary_password: string | null }>(`/iam/users/${resetTarget.value.id}/password-reset`, {
+      method: 'POST',
+      body: JSON.stringify(resetMode.value === 'generate' ? {} : { new_password: resetPassword.value }),
+    })
+    resetResult.value = result.temporary_password || ''
+    if (!result.generated) {
+      notify('临时密码已设置，用户下次登录需修改')
+      closeReset()
+    }
+    await loadUsers()
+  } catch (exc) {
+    error.value = exc instanceof ApiError ? exc.message : '重置密码失败'
+  } finally {
+    resetSaving.value = false
+  }
+}
+async function copyResetPassword(): Promise<void> {
+  await copyText(resetResult.value)
+  notify('临时密码已复制')
+}
+
 function scopeLabel(scope: string): string {
   return scope === 'global' ? '全局' : scope === 'company' ? '公司' : scope === 'department' ? '部门' : scope
 }
@@ -376,6 +437,7 @@ onMounted(loadAll)
                 <span class="faint">@{{ user.username }}</span>
                 <span v-if="user.is_system_admin" class="chip chip-accent">系统管理员</span>
                 <span v-if="!user.is_active" class="chip chip-neutral">已停用</span>
+                <span v-if="user.must_change_password" class="chip chip-warning">首次登录需改密</span>
               </div>
               <div class="user-sub">{{ user.email || '未填写邮箱' }}</div>
             </div>
@@ -391,15 +453,22 @@ onMounted(loadAll)
               </option>
             </select>
             <button class="btn btn-sm" :disabled="!assignChoice[user.id]" @click="assignRole(user)">分配</button>
+            <button v-if="session.actor?.is_system_admin && user.id !== session.actor.user_id && user.is_active" class="btn btn-ghost btn-sm" @click="openReset(user)"><Icon name="lock" :size="13" />重置密码</button>
           </div>
         </div>
       </div>
+
+      <!-- 人员标签 -->
+      <UserTagsPanel v-if="tab === 'tags'" />
 
       <!-- 组织 -->
       <OrgPanel v-if="tab === 'org'" />
 
       <!-- 系统设置 -->
       <SystemSettingsPanel v-if="tab === 'settings'" />
+
+      <!-- 内审证据链 -->
+      <AuditPanel v-if="tab === 'audit'" />
 
       <!-- 个人令牌 -->
       <div v-if="tab === 'tokens'" class="card">
@@ -449,6 +518,33 @@ onMounted(loadAll)
             <button class="btn" @click="showCreateUser = false">取消</button>
             <button class="btn btn-primary" :disabled="saving" @click="createUser">创建</button>
           </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 管理员重置密码 -->
+    <Teleport to="body">
+      <div v-if="resetTarget" class="modal-backdrop" @mousedown.self="closeReset">
+        <div class="modal reset-password-modal">
+          <div class="modal-head"><div><h2>重置密码</h2><p class="reset-user">为 {{ resetTarget.display_name || resetTarget.username }}（@{{ resetTarget.username }}）设置临时密码</p></div><button class="icon-btn" :disabled="resetSaving" @click="closeReset"><Icon name="x" :size="16" /></button></div>
+          <div v-if="resetResult" class="reset-success">
+            <span class="reset-success-icon"><Icon name="check-circle" :size="24" /></span>
+            <h3>临时密码已生成</h3>
+            <p>请通过安全渠道交给用户。密码仅在此窗口显示，关闭后无法再次查看。</p>
+            <div class="temporary-password"><code>{{ resetResult }}</code><button class="btn btn-sm" @click="copyResetPassword"><Icon name="copy" :size="14" />复制</button></div>
+            <div class="reset-warning"><Icon name="shield-check" :size="15" />用户下次登录必须修改密码，旧登录状态和个人令牌已失效。</div>
+            <div class="modal-foot"><button class="btn btn-primary" @click="closeReset">完成</button></div>
+          </div>
+          <template v-else>
+            <div class="modal-body">
+              <div v-if="error" class="reset-error">{{ error }}</div>
+              <div class="reset-modes"><button :class="{ active: resetMode === 'generate' }" @click="resetMode = 'generate'">自动生成临时密码</button><button :class="{ active: resetMode === 'manual' }" @click="resetMode = 'manual'">手动设置</button></div>
+              <div v-if="resetMode === 'generate'" class="reset-description"><Icon name="shield-check" :size="18" /><div><b>由系统生成高强度临时密码</b><p>生成后仅显示一次。用户的旧登录状态、个人令牌和未使用身份凭证将立即失效。</p></div></div>
+              <div v-else class="manual-password"><label class="field"><span>临时密码 *</span><input v-model="resetPassword" type="password" autocomplete="new-password" placeholder="至少 8 位，包含字母和数字" /></label><label class="field"><span>确认临时密码 *</span><input v-model="resetConfirmation" type="password" autocomplete="new-password" /></label></div>
+              <div class="reset-notice">重置后用户仍可正常登录，但必须立即设置自己的新密码。此操作不会恢复已停用账号。</div>
+            </div>
+            <div class="modal-foot"><button class="btn" :disabled="resetSaving" @click="closeReset">取消</button><button class="btn btn-primary" :disabled="resetSaving" @click="resetUserPassword">{{ resetSaving ? '正在重置…' : '确认重置' }}</button></div>
+          </template>
         </div>
       </div>
     </Teleport>
@@ -932,6 +1028,28 @@ onMounted(loadAll)
   opacity: 0;
   transform: translate(-50%, 6px);
 }
+
+.reset-password-modal { width: min(520px, 100%); }
+.reset-user { margin: 5px 0 0; color: var(--text-tertiary); font-size: var(--text-xs); }
+.reset-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: var(--radius-md); background: var(--bg-subtle); }
+.reset-modes button { height: 34px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); font-size: var(--text-sm); }
+.reset-modes button.active { background: var(--bg-surface); color: var(--accent); box-shadow: var(--shadow-sm); }
+.reset-description { display: flex; align-items: flex-start; gap: 11px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.reset-description svg { flex: none; color: var(--accent); }
+.reset-description b { font-size: var(--text-sm); }
+.reset-description p { margin: 6px 0 0; color: var(--text-tertiary); font-size: var(--text-xs); line-height: 1.7; }
+.manual-password { display: flex; flex-direction: column; gap: 13px; }
+.reset-notice { padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-subtle); color: var(--text-tertiary); font-size: var(--text-xs); line-height: 1.7; }
+.reset-error { padding: 9px 11px; border-radius: var(--radius-md); background: var(--danger-soft); color: var(--danger); font-size: var(--text-xs); }
+.reset-success { padding: 28px var(--space-5) 0; text-align: center; }
+.reset-success-icon { width: 48px; height: 48px; display: grid; place-items: center; margin: 0 auto 13px; border-radius: 50%; background: var(--success-soft); color: var(--success); }
+.reset-success h3 { margin: 0; font-size: var(--text-lg); }
+.reset-success > p { margin: 9px auto 18px; max-width: 390px; color: var(--text-tertiary); font-size: var(--text-xs); line-height: 1.7; }
+.temporary-password { display: flex; align-items: center; gap: 10px; padding: 10px 11px 10px 15px; border: 1px solid var(--accent); border-radius: var(--radius-md); background: var(--accent-soft); }
+.temporary-password code { flex: 1; overflow-wrap: anywhere; color: var(--accent); text-align: left; font-size: 14px; font-weight: 650; }
+.temporary-password .btn { display: inline-flex; align-items: center; gap: 5px; }
+.reset-warning { display: flex; align-items: center; gap: 7px; margin: 15px 0 22px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-subtle); color: var(--text-secondary); text-align: left; font-size: var(--text-xs); line-height: 1.6; }
+.reset-warning svg { flex: none; color: var(--accent); }
 
 @keyframes pop-in {
   from {
