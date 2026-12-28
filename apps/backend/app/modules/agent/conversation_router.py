@@ -41,6 +41,7 @@ class TurnCreate(BaseModel):
     message: str = Field(default="", max_length=20_000)
     goals: list[str] = Field(default_factory=list)
     attachment_ids: list[str] = Field(default_factory=list, max_length=10)
+    kb_document_ids: list[str] = Field(default_factory=list, max_length=8)
     model_id: str = ""
 
 

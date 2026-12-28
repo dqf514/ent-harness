@@ -17,6 +17,8 @@ from app.modules.kb.schemas import DocumentCreate, DocumentUpdate, KBCreate, KBU
 
 CHUNK_SIZE = 512
 CHUNK_OVERLAP = 64
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff")
+GENERIC_IMAGE_WORDS = {"照片", "图片", "图像", "相片", "截图", "相片集", "picture", "photo", "photos", "image", "images"}
 
 
 def _require(actor: Actor, level: str = "read") -> None:
@@ -117,6 +119,97 @@ async def update_kb(db: AsyncSession, actor: Actor, kb_id: str, payload: KBUpdat
     await db.commit()
     await db.refresh(kb)
     return _kb_out(kb)
+
+
+def is_image_document(doc: Document) -> bool:
+    return (doc.content_type or "").startswith("image/") or Path(doc.filename or doc.title or "").suffix.lower() in IMAGE_EXTENSIONS
+
+
+def is_image_document_row(doc: dict) -> bool:
+    return (doc.get("content_type") or "").startswith("image/") or Path(doc.get("filename") or doc.get("title") or "").suffix.lower() in IMAGE_EXTENSIONS
+
+
+def _query_tokens(query: str) -> list[str]:
+    import re
+
+    cleaned = re.sub(
+        r"(知识库|帮我|帮忙|麻烦|有些|一些|找找看|找找|找一下|帮我找|找出来|上传了|上传的|分析一下|分析|看看|看看看|一下|哪些|哪张|几张|里面的|里面的|照片|图片|图像|相片|截图|资料|文件|里|中|的|了|请|啥的|什么)",
+        " ",
+        query.lower(),
+    )
+    tokens: list[str] = []
+    for part in re.split(r"[^0-9a-zA-Z一-鿿]+", cleaned):
+        if len(part) >= 2 and part not in GENERIC_IMAGE_WORDS:
+            tokens.append(part)
+    return tokens[:8]
+
+
+async def find_image_documents(
+    db: AsyncSession,
+    actor: Actor,
+    *,
+    query: str = "",
+    limit: int = 4,
+    model_egress: str = "local",
+    kb_id: str | None = None,
+    doc_ids: list[str] | None = None,
+    require_ai_index: bool = True,
+) -> list[dict]:
+    """检索当前用户可读、允许 AI 使用的图片文档；无文字分块也能按标题/文件名检索或按最近照片列出。"""
+    if not actor.can("kb.knowledge", "read"):
+        return []
+    image_clauses = [Document.content_type.ilike("image/%")] + [func.lower(Document.filename).like(f"%{ext}") for ext in IMAGE_EXTENSIONS]
+    stmt = (
+        select(Document, KnowledgeBase)
+        .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+        .where(or_(*image_clauses), Document.status.in_(["ready", "partial"]))
+        .order_by(Document.created_at.desc())
+        .limit(300)
+    )
+    if require_ai_index:
+        stmt = stmt.where(Document.ai_index.is_(True))
+    if kb_id:
+        stmt = stmt.where(Document.kb_id == kb_id)
+    if doc_ids:
+        if not doc_ids:
+            return []
+        stmt = stmt.where(Document.id.in_(doc_ids))
+    rows = (await db.execute(stmt)).all()
+
+    tokens = _query_tokens(query)
+    scored: list[tuple[float, Document, KnowledgeBase]] = []
+    for doc, kb in rows:
+        if not _kb_visible(actor, kb):
+            continue
+        if model_egress == "external" and (not kb.allow_external_model or not doc.allow_external_model):
+            continue
+        hay_name = f"{doc.filename} {doc.title}".lower()
+        hay_all = f"{hay_name} {doc.summary or ''} {doc.text_content[:400]}".lower()
+        score = 0.0
+        for token in tokens:
+            if token in hay_name:
+                score += 5
+            elif token in hay_all:
+                score += 2
+            elif len(token) > 2:
+                # 中文长片段未整段命中时，用二字片段部分命中避免把文件全滤掉
+                bigrams = {token[i:i + 2] for i in range(len(token) - 1)}
+                hits = sum(1 for gram in bigrams if gram in hay_name)
+                score += min(hits, 2) * 1.2
+        if tokens and score <= 0:
+            continue
+        scored.append((score, doc, kb))
+    scored.sort(key=lambda item: (-item[0], item[1].created_at.timestamp() if item[1].created_at else 0))
+    return [
+        {
+            "document_id": doc.id, "document_title": doc.title, "filename": doc.filename,
+            "content_type": doc.content_type, "size": doc.size, "is_image": True, "kind": "image",
+            "kb_id": kb.id, "kb_name": kb.name, "created_at": doc.created_at.isoformat() if doc.created_at else None,
+            "snippet": (doc.summary or doc.text_content[:200] or f"知识库照片《{doc.title or doc.filename}》，可查看原图进行图像分析"),
+            "allow_external_model": bool(doc.allow_external_model and kb.allow_external_model),
+        }
+        for _score, doc, kb in scored[:max(1, min(limit, 20))]
+    ]
 
 
 def _document_out(doc: Document, actor: Actor) -> dict:
@@ -374,9 +467,25 @@ async def search(db: AsyncSession, actor: Actor, q: str, kb_id: str | None = Non
                 "hits": hits,
             }
         )
+    for item in items:
+        item.setdefault("is_image", False)
+        item.setdefault("kind", "text")
+    image_matches = await find_image_documents(db, actor, query=keyword, limit=max(limit, 6), model_egress=model_egress)
+    existing_doc_ids = {item["document_id"] for item in items}
+    for image in image_matches:
+        if image["document_id"] in existing_doc_ids:
+            for item in items:
+                if item["document_id"] == image["document_id"]:
+                    item["is_image"] = True
+                    item["kind"] = "image"
+                    item["filename"] = image["filename"]
+                    item["content_type"] = image["content_type"]
+                    break
+        else:
+            items.append({**image, "chunk_id": "", "hits": 3})
     if not kb_id or kb_id == "attachments":
         from app.modules.attachments.service import search_attachment_chunks
 
         items.extend(await search_attachment_chunks(db, actor, keyword, limit=limit, model_egress=model_egress))
-    items.sort(key=lambda x: x.get("hits", 1), reverse=True)
-    return {"items": items[:limit], "query": keyword}
+    items.sort(key=lambda x: (1 if x.get("is_image") else 0, x.get("hits", 1)), reverse=True)
+    return {"items": items[:max(limit, min(len(image_matches), 6))], "query": keyword}

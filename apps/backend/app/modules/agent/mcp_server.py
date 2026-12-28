@@ -129,8 +129,10 @@ def _register_tool(mcp: FastMCP, tool) -> None:
                 raise McpAuthError("MCP 登录凭证已失效，请重新建立会话")
             if not actor.can(tool.permission, "read"):
                 return {"error": "forbidden", "message": f"当前用户缺少权限 {tool.permission}"}
-            if tool.name in ("kb_search", "kb_list", "kb_read_doc", "mail_search", "mail_get_message"):
+            if tool.name in ("kb_search", "kb_list", "kb_read_doc", "mail_search", "mail_get_message", "chat_attachment_read"):
                 kwargs["_model_egress"] = _model_egress_from_ctx(ctx)
+            if tool.name == "chat_attachment_read":
+                kwargs["_conversation_id"] = _conversation_from_ctx(ctx)
             if tool.approval == "approve":
                 conversation_id = _conversation_from_ctx(ctx)
                 if tool.name == "workspace_mutate":

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { api, ApiError, getApiBase, getToken } from '../api/client'
 import AiMessageActions from '../components/AiMessageActions.vue'
@@ -13,11 +14,11 @@ import { formatMessageTimestamp, today } from '../utils/datetime'
 import { setOperationStatus } from '../stores/status'
 import { preferencesState } from '../stores/preferences'
 
-interface ModelItem { id: string; model_id: string; display_name: string; capability: string; provider: string; context_window: number; is_default: boolean; enabled: boolean }
+interface ModelItem { id: string; model_id: string; display_name: string; capability: string; provider: string; context_window: number; is_default: boolean; enabled: boolean; supports_vision?: boolean }
 interface Conversation { id: string; title: string; model_id: string; preview: string; session_link_id: string | null; grants?: string[]; created_at: string; updated_at: string }
 interface ApprovalItem { id: string; tool_name: string; title: string; summary: string; arguments: Record<string, unknown>; status: string; result?: Record<string, unknown>; error: string; created_at: string }
 type WorkGoal = 'management' | 'sales' | 'knowledge' | 'web'
-interface AttachmentItem { id: string; name: string; content_type: string; size: number; parse_status: string; parse_message: string; url?: string }
+interface AttachmentItem { id: string; name: string; content_type: string; size: number; parse_status: string; parse_message: string; url?: string; source?: string }
 interface Activity { id: string; type: 'thought' | 'tool' | 'web' | 'skill' | 'file'; title: string; detail: string; status: string; createdAt: number; rawInput?: unknown }
 interface Message { id: string; conversation_id: string; role: 'user' | 'assistant'; content: string; status: string; goals: WorkGoal[]; attachments: AttachmentItem[]; activities: Activity[]; usage: Record<string, unknown>; feedback: number; elapsed_seconds: number; error: string; created_at: string; updated_at: string }
 interface ConversationDetail { conversation: Conversation; messages: Message[]; artifacts?: ArtifactItem[] }
@@ -31,6 +32,7 @@ const goalOptions: Array<{ id: WorkGoal; label: string; description: string; ico
 ]
 
 const models = ref<ModelItem[]>([]), modelId = ref(''), currentModelName = ref('智能体')
+const route = useRoute(), router = useRouter()
 const agentName = computed(() => preferencesState.value.agentName || '智能体')
 const conversations = ref<Conversation[]>([]), activeConversationId = ref(''), messages = ref<Message[]>([])
 const historyOpen = ref(true), initialLoading = ref(true), selectedGoals = ref<WorkGoal[]>([])
@@ -228,9 +230,10 @@ async function ensureConversation(): Promise<string> {
   await createConversation()
   return activeConversationId.value
 }
-async function send(): Promise<void> {
+async function send(): Promise<void> { await dispatchTurn([]) }
+async function dispatchTurn(kbDocumentIds: string[]): Promise<void> {
   const text = input.value.trim()
-  if ((!text && !pendingAttachments.value.length) || generating.value || uploading.value) return
+  if ((!text && !pendingAttachments.value.length && !kbDocumentIds.length) || generating.value || uploading.value) return
   const conversationId = await ensureConversation()
   if (!conversationId) return
   starting.value = true
@@ -242,6 +245,7 @@ async function send(): Promise<void> {
         message: text,
         goals: selectedGoals.value,
         attachment_ids: pendingAttachments.value.map(item => item.id),
+        kb_document_ids: kbDocumentIds,
         model_id: modelId.value,
       }),
     })
@@ -400,7 +404,24 @@ onMounted(async () => {
     if (conversations.value.length) await openConversation(conversations.value[0].id)
     else await createConversation()
   } catch (exc) { showError(exc, '会话加载失败') } finally { initialLoading.value = false }
+  await openKbImageFromQuery()
 })
+
+async function openKbImageFromQuery(): Promise<void> {
+  const raw = String(route.query.kb_image || '').trim()
+  const ids = raw.split(',').map(item => item.trim()).filter(Boolean).slice(0, 4)
+  if (!ids.length) return
+  setOperationStatus('正在从知识库调取照片并交给 AI 分析…', 'working', 0)
+  try {
+    await createConversation()
+    input.value = '请仔细分析我从知识库选取的照片：描述画面场景、主体细节和图中文字（如有），并指出值得注意的信息。'
+    await dispatchTurn(ids)
+    await router.replace({ path: '/apps/ai' })
+    setOperationStatus('已从知识库调取照片，AI 分析完成后自动展示', 'success')
+  } catch (exc) {
+    showError(exc, '知识库照片分析发起失败')
+  }
+}
 onBeforeUnmount(() => { ++pollSequence; if (reportUrl.value) URL.revokeObjectURL(reportUrl.value) })
 </script>
 
@@ -431,7 +452,7 @@ onBeforeUnmount(() => { ++pollSequence; if (reportUrl.value) URL.revokeObjectURL
             <span class="message-avatar"><Icon :name="message.role === 'assistant' ? 'sparkles' : 'users'" :size="15" /></span>
             <div class="message-content">
               <div class="message-meta"><b>{{ message.role === 'assistant' ? agentName : '我' }}</b><span v-if="message.goals.length">智能体 · {{ message.goals.map(goal => goalOptions.find(item => item.id === goal)?.label).join(' + ') }}</span><span v-else-if="message.role === 'assistant'">{{ currentModelName }}</span></div>
-              <div v-if="message.attachments.length" class="message-attachments"><button v-for="item in message.attachments" :key="item.id" @click="openAttachment(item)"><img v-if="item.content_type.startsWith('image/') && item.url" :src="item.url" :alt="item.name" /><Icon v-else name="file-text" :size="17" /><span><b>{{ item.name }}</b><small>{{ formatSize(item.size) }}</small></span></button></div>
+              <div v-if="message.attachments.length" class="message-attachments"><button v-for="item in message.attachments" :key="item.id" @click="openAttachment(item)"><img v-if="item.content_type.startsWith('image/') && item.url" :src="item.url" :alt="item.name" /><Icon v-else name="file-text" :size="17" /><span><b>{{ item.name }}</b><small>{{ item.source === 'kb' ? '知识库照片' : formatSize(item.size) }}</small></span></button></div>
               <ResearchActivity v-if="message.status === 'running' || message.activities.length" :activities="message.activities" :researching="message.status === 'running'" :elapsed="message.elapsed_seconds" />
               <div class="message-bubble"><MarkdownContent v-if="message.content" :content="message.content" /><div v-else-if="message.status === 'running'" class="typing"><span /><span /><span /><small>智能体 正在理解、调用工具并保存进度…</small></div><div v-else-if="message.status === 'stopped'" class="stopped-note">本次工作已停止</div></div>
               <div v-if="messageArtifacts(message.id).length" class="generated-artifacts"><article v-for="artifact in messageArtifacts(message.id)" :key="artifact.id"><span class="artifact-icon"><Icon name="file-text" :size="18" /></span><div class="artifact-main"><b>{{ artifact.name }}</b><span>{{ artifact.location }} · {{ formatSize(artifact.size) }}</span><small v-if="savedArtifactPaths[artifact.id]" :title="savedArtifactPaths[artifact.id]">已保存：{{ savedArtifactPaths[artifact.id] }}</small></div><div class="artifact-actions"><button class="btn btn-sm btn-primary" @click="previewArtifact(artifact)">预览</button><button class="btn btn-sm" @click="saveArtifact(artifact, 'external')">外部打开</button><button class="btn btn-sm" @click="saveArtifact(artifact, 'folder')">所在目录</button></div></article></div>
@@ -446,7 +467,7 @@ onBeforeUnmount(() => { ++pollSequence; if (reportUrl.value) URL.revokeObjectURL
           <div class="work-goals"><button class="free-chat" :class="{ active: !selectedGoals.length }" :disabled="generating" @click="selectedGoals = []"><Icon name="cpu" :size="13" />自由对话</button><span class="goal-divider" /><span class="goal-label">工作目标</span><label v-for="goal in goalOptions" :key="goal.id" class="goal-chip" :class="{ active: selectedGoals.includes(goal.id) }" :title="goal.description"><input type="checkbox" :checked="selectedGoals.includes(goal.id)" :disabled="generating" @change="toggleGoal(goal.id)" /><Icon :name="goal.icon" :size="13" />{{ goal.label }}</label></div>
           <div v-if="pendingAttachments.length" class="pending-attachments"><div v-for="item in pendingAttachments" :key="item.id" class="pending-file"><img v-if="item.content_type.startsWith('image/') && item.url" :src="item.url" :alt="item.name" /><Icon v-else name="file-text" :size="17" /><span><b>{{ item.name }}</b><small>{{ item.parse_status === 'ready' ? '已解析' : '原件已保存' }} · {{ formatSize(item.size) }}</small></span><button class="icon-btn" title="移除" @click="removeAttachment(item)"><Icon name="x" :size="13" /></button></div><label v-if="agentStatus.model_egress === 'external'" class="egress-choice"><input v-model="allowExternalModel" type="checkbox" />允许外部模型读取后续上传附件</label></div>
           <textarea v-model="input" rows="3" :placeholder="composerPlaceholder" :disabled="generating" @keydown.enter.exact.prevent="send" @keydown.ctrl.enter.prevent="send" @paste="onPaste" />
-          <div class="composer-foot"><div class="composer-tools"><button class="grant-launcher" :disabled="!activeConversationId" @click="openGrantEditor"><Icon name="shield-check" :size="14" />{{ conversations.find(item => item.id === activeConversationId)?.grants?.length ? `授权 ${conversations.find(item => item.id === activeConversationId)?.grants?.length} 项` : '会话授权' }}<Icon name="chevron-down" :size="11" /></button><input ref="uploadInput" type="file" multiple accept=".pdf,image/*,.txt,.md,.csv,.json,.docx,.xlsx,.xls,.pptx" hidden @change="onFilesPicked" /><button class="icon-btn attachment-button" title="添加 PDF、图片或文档" :disabled="generating || uploading" @click="uploadInput?.click()"><Icon name="paperclip" :size="16" /></button><span>{{ uploading ? '正在上传并解析附件…' : '可粘贴图片 · Enter 发送 · Shift+Enter 换行' }}</span></div><div class="composer-actions"><span v-if="availableModels.length <= 1" class="auto-hint" :class="{ empty: !availableModels.length }">{{ availableModels.length ? '仅 1 个可用模型' : '无可用模型' }}</span><select v-model="modelId" class="model-select" :disabled="generating || stopping" aria-label="选择模型" title="自动模式下，首个不可用模型会在安全时点自动切换"><option value="">自动</option><option v-for="model in availableModels" :key="model.id" :value="model.model_id">{{ model.display_name }}</option></select><button class="btn send-button" :class="generating ? 'btn-danger stop-button' : 'btn-primary'" :disabled="stopping || uploading || (!generating && !input.trim() && !pendingAttachments.length)" @click="generating ? stopGenerating() : send()"><Icon :name="generating ? 'square' : selectedGoals.length ? 'sparkles' : 'arrow-up'" :size="15" />{{ stopping ? '停止中…' : generating ? '停止' : selectedGoals.length ? '开始工作' : '发送' }}</button></div></div><div class="composer-metrics"><span><Icon name="chart" :size="12" />{{ messageStats.rounds }} 轮 {{ messageStats.steps }} 步<template v-if="messageStats.speed"> · {{ messageStats.speed }} tok/s</template><template v-else-if="messageStats.elapsed"> · {{ messageStats.elapsed }}s</template></span><span><Icon name="cpu" :size="12" />{{ formatTokenCount(messageStats.totalTokens) }} tok · {{ messageStats.cacheHit === null ? '缓存未统计' : `缓存命中 ${messageStats.cacheHit}%` }}</span><span class="context-meter" :title="`上下文已用 ${messageStats.contextPercent}%`"><i :style="{ '--context-percent': `${messageStats.contextPercent * 3.6}deg` }" />{{ messageStats.contextPercent }}%</span></div>
+          <div class="composer-foot"><div class="composer-tools"><button class="grant-launcher" :disabled="!activeConversationId" @click="openGrantEditor"><Icon name="shield-check" :size="14" />{{ conversations.find(item => item.id === activeConversationId)?.grants?.length ? `授权 ${conversations.find(item => item.id === activeConversationId)?.grants?.length} 项` : '会话授权' }}<Icon name="chevron-down" :size="11" /></button><input ref="uploadInput" type="file" multiple accept=".pdf,image/*,.txt,.md,.csv,.json,.docx,.xlsx,.xls,.pptx" hidden @change="onFilesPicked" /><button class="icon-btn attachment-button" title="添加 PDF、图片或文档" :disabled="generating || uploading" @click="uploadInput?.click()"><Icon name="paperclip" :size="16" /></button><span>{{ uploading ? '正在上传并解析附件…' : '可粘贴图片 · Enter 发送 · Shift+Enter 换行' }}</span></div><div class="composer-actions"><span v-if="availableModels.length <= 1" class="auto-hint" :class="{ empty: !availableModels.length }">{{ availableModels.length ? '仅 1 个可用模型' : '无可用模型' }}</span><select v-model="modelId" class="model-select" :disabled="generating || stopping" aria-label="选择模型" title="自动模式下，首个不可用模型会在安全时点自动切换"><option value="">自动</option><option v-for="model in availableModels" :key="model.id" :value="model.model_id">{{ model.display_name }}{{ model.supports_vision ? '（视觉）' : '' }}</option></select><button class="btn send-button" :class="generating ? 'btn-danger stop-button' : 'btn-primary'" :disabled="stopping || uploading || (!generating && !input.trim() && !pendingAttachments.length)" @click="generating ? stopGenerating() : send()"><Icon :name="generating ? 'square' : selectedGoals.length ? 'sparkles' : 'arrow-up'" :size="15" />{{ stopping ? '停止中…' : generating ? '停止' : selectedGoals.length ? '开始工作' : '发送' }}</button></div></div><div class="composer-metrics"><span><Icon name="chart" :size="12" />{{ messageStats.rounds }} 轮 {{ messageStats.steps }} 步<template v-if="messageStats.speed"> · {{ messageStats.speed }} tok/s</template><template v-else-if="messageStats.elapsed"> · {{ messageStats.elapsed }}s</template></span><span><Icon name="cpu" :size="12" />{{ formatTokenCount(messageStats.totalTokens) }} tok · {{ messageStats.cacheHit === null ? '缓存未统计' : `缓存命中 ${messageStats.cacheHit}%` }}</span><span class="context-meter" :title="`上下文已用 ${messageStats.contextPercent}%`"><i :style="{ '--context-percent': `${messageStats.contextPercent * 3.6}deg` }" />{{ messageStats.contextPercent }}%</span></div>
         </section>
         <div v-if="error" class="workspace-error">{{ error }}</div>
         <div v-if="selectedGoals.includes('web')" class="web-note" :class="{ ready: agentStatus.web_search_enabled }">网页获取 {{ agentStatus.web_fetch_enabled ? '已启用' : '未启用' }} · 网页搜索 {{ agentStatus.web_search_enabled ? `已连接（${agentStatus.web_search_provider === 'deepseek' ? 'DeepSeek' : '公共搜索'}）` : '未配置，将仅获取明确提供的 URL' }}</div>

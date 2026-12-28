@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ file: { url: string; name: string } | null; allowDelete?: boolean }>()
-const emit = defineEmits<{ close: []; delete: [] }>()
+const props = defineProps<{ file: { url: string; name: string; docId?: string } | null; allowDelete?: boolean }>()
+const emit = defineEmits<{ close: []; delete: []; askAi: [docId: string] }>()
+const isImageFile = computed(() => Boolean(props.file && /\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(props.file.name)))
 const loading = ref(false), error = ref(''), result = ref<any>(null), externalOpened = ref(false)
 const desktopAvailable = Boolean(window.entDesktop?.openFile)
 
@@ -59,7 +60,7 @@ watch(() => props.file, (file) => { result.value = null; error.value = ''; if (f
   <Teleport to="body">
     <div v-if="file" class="modal-backdrop file-backdrop" @mousedown.self="emit('close')">
       <section class="file-preview">
-        <header><div class="file-title"><span><Icon name="file-text" :size="17" /></span><div><b>{{ file.name }}</b><small>{{ result?.kind === 'external' ? (desktopAvailable ? '系统关联程序' : '浏览器新标签页') : (desktopAvailable ? '客户端安全预览' : '网页安全预览') }}</small></div></div><div class="file-actions"><button class="btn btn-sm" @click="open('external')"><Icon name="arrow-up-right" :size="14" />{{ desktopAvailable ? '外部程序打开' : '新标签页打开' }}</button><button class="icon-btn" @click="emit('close')"><Icon name="x" :size="16" /></button></div></header>
+        <header><div class="file-title"><span><Icon name="file-text" :size="17" /></span><div><b>{{ file.name }}</b><small>{{ result?.kind === 'external' ? (desktopAvailable ? '系统关联程序' : '浏览器新标签页') : (desktopAvailable ? '客户端安全预览' : '网页安全预览') }}</small></div></div><div class="file-actions"><button v-if="file.docId && isImageFile" class="btn btn-sm btn-primary" data-testid="preview-ask-ai" @click="emit('askAi', file.docId)"><Icon name="sparkles" :size="14" />用 AI 分析</button><button class="btn btn-sm" @click="open('external')"><Icon name="arrow-up-right" :size="14" />{{ desktopAvailable ? '外部程序打开' : '新标签页打开' }}</button><button class="icon-btn" @click="emit('close')"><Icon name="x" :size="16" /></button></div></header>
         <div class="preview-body">
           <div v-if="loading" class="preview-state"><Icon name="loader" :size="25" class="spin" /><p>正在读取并检查文件…</p></div>
           <div v-else-if="error" class="preview-state error"><Icon name="x" :size="26" /><p>{{ error }}</p><button class="btn" @click="open('external')">{{ desktopAvailable ? '尝试外部程序打开' : '在新标签页打开' }}</button></div>

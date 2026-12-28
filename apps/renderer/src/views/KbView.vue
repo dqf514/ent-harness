@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
 import { api, ApiError, getApiBase, getToken } from '../api/client'
 import FilePreviewDialog from '../components/FilePreviewDialog.vue'
@@ -64,7 +65,7 @@ const docForm = ref({ title: '', content: '', filename: '' })
 const docView = ref<{ id: string; title: string; text: string; url?: string; filename?: string; error?: string; ai_index: boolean; allow_external_model: boolean; original: boolean; source_metadata?: DocItem['source_metadata'] } | null>(null)
 const confirmDelete = ref<{ title: string; message: string; kind: 'kb' | 'doc' } | null>(null), deleting = ref(false)
 const uploadInput = ref<HTMLInputElement | null>(null)
-const uploading = ref(false), aiIndex = ref(true), allowExternal = ref(false), preview = ref<{ url: string; name: string } | null>(null), dragActive = ref(false)
+const uploading = ref(false), aiIndex = ref(true), allowExternal = ref(false), preview = ref<{ url: string; name: string; docId?: string } | null>(null), dragActive = ref(false)
 const uploadJobs = ref<UploadJob[]>([]), uploadPanelOpen = ref(false)
 const uploadFilesById = new Map<string, File>(), uploadControllers = new Map<string, XMLHttpRequest>()
 const saving = ref(false)
@@ -248,10 +249,21 @@ function onDrop(event: DragEvent): void {
   void uploadDocuments(Array.from(event.dataTransfer?.files || []))
 }
 
-function openOriginal(doc: { url?: string; title?: string; filename?: string }): void {
+const router = useRouter()
+
+function isImageName(name: string): boolean {
+  return /\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(name || '')
+}
+
+function openOriginal(doc: { id?: string; url?: string; title?: string; filename?: string }): void {
   if (!doc.url) return
-  const file = { url: doc.url, name: doc.filename || doc.title || 'document' }
-  preview.value = file
+  preview.value = { url: doc.url, name: doc.filename || doc.title || 'document', docId: doc.id }
+}
+
+function analyzeInAi(doc: { id: string }): void {
+  preview.value = null
+  docView.value = null
+  void router.push({ path: '/apps/ai', query: { kb_image: doc.id } })
 }
 
 function sourceLabel(doc: { source_metadata?: DocItem['source_metadata'] }): string {
@@ -266,6 +278,7 @@ function documentMenu(doc: DocItem): ContextMenuItem[] {
   return [
     { id: 'text', label: '查看提取正文', icon: 'file-text', action: () => viewDoc(doc.id) },
     ...(doc.url ? [{ id: 'original', label: '打开原始文档', icon: 'arrow-up-right', action: () => openOriginal(doc) }] : []),
+    ...(isImageName(doc.filename || doc.title) ? [{ id: 'analyze', label: '用 AI 分析照片', icon: 'sparkles', action: () => analyzeInAi(doc) }] : []),
     { id: 'copy', label: '复制文档标题', icon: 'copy', action: () => copyText(doc.title) },
   ]
 }
@@ -438,6 +451,7 @@ onMounted(loadKbs)
                 <span v-if="sourceLabel(doc)" class="doc-source">{{ sourceLabel(doc) }}</span>
                 <span v-if="doc.error" class="doc-error">{{ doc.error }}</span>
               </span>
+              <button v-if="isImageName(doc.filename || doc.title)" class="btn btn-sm kb-ai-btn" title="交给 AI 看图分析" data-testid="kb-doc-analyze" @click.stop="analyzeInAi(doc)">AI 分析</button>
               <button v-if="doc.url" class="btn btn-sm" title="打开原始文档" @click.stop="openOriginal(doc)">原件</button>
               <Icon name="arrow-up-right" :size="14" class="faint" />
             </button>
@@ -501,7 +515,7 @@ onMounted(loadKbs)
         <div class="modal wide">
           <div class="modal-head">
             <div><h2>{{ docView.title }}</h2><small v-if="sourceLabel(docView)" class="doc-source">{{ sourceLabel(docView) }}</small></div>
-            <div><button v-if="docView.url" class="btn btn-sm" @click="openOriginal(docView)">打开原件</button><button class="icon-btn" @click="docView = null"><Icon name="x" :size="16" /></button></div>
+            <div><button v-if="isImageName(docView.filename || docView.title)" class="btn btn-sm btn-primary" @click="analyzeInAi(docView)"><Icon name="sparkles" :size="13" />用 AI 分析照片</button><button v-if="docView.url" class="btn btn-sm" @click="openOriginal(docView)">打开原件</button><button class="icon-btn" @click="docView = null"><Icon name="x" :size="16" /></button></div>
           </div>
           <div class="modal-body document-editor">
             <label class="field"><span>文档标题</span><input v-model="docView.title" /></label>
@@ -516,7 +530,7 @@ onMounted(loadKbs)
 
     <ConfirmDialog v-if="confirmDelete" :title="confirmDelete.title" :message="confirmDelete.message" :busy="deleting" @cancel="confirmDelete = null" @confirm="removeRecord" />
     <UploadProgressPanel v-model:open="uploadPanelOpen" :jobs="uploadJobs" @stop="stopUploads" @clear="clearFinishedUploads" @retry="retryUpload" />
-    <FilePreviewDialog :file="preview" @close="preview = null" />
+    <FilePreviewDialog :file="preview" @close="preview = null" @ask-ai="id => analyzeInAi({ id })" />
     <Transition name="toast">
       <div v-if="toast" class="toast">{{ toast }}</div>
     </Transition>
@@ -656,6 +670,7 @@ onMounted(loadKbs)
   font-size: var(--text-sm);
 }
 
+.kb-ai-btn { color: var(--accent); border-color: var(--accent-soft); flex: none; }
 .doc-list {
   padding: 6px;
 }

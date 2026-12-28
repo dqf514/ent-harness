@@ -1,4 +1,4 @@
-const { app, dialog, ipcMain, nativeTheme } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, nativeTheme } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 
@@ -29,9 +29,22 @@ function loadPreferences() {
   return current
 }
 
+function getZoomFactor() {
+  const size = Number(current.fontSize) || 14
+  return Math.max(0.8, Math.min(1.6, Number((size / 14).toFixed(3))))
+}
+
+function applyZoomToWindows() {
+  const factor = getZoomFactor()
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.setZoomFactor(factor)
+  }
+}
+
 function applyPreferences() {
   nativeTheme.themeSource = ['light', 'dark', 'system'].includes(current.theme) ? current.theme : 'system'
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: Boolean(current.launchAtStartup) })
+  applyZoomToWindows()
   onChanged(current)
 }
 
@@ -79,4 +92,4 @@ function registerPreferences(onPreferenceChanged) {
   })
 }
 
-module.exports = { loadPreferences, savePreferences, registerPreferences, getArtifactDirectory, DEFAULTS }
+module.exports = { loadPreferences, savePreferences, registerPreferences, getArtifactDirectory, getZoomFactor, DEFAULTS }

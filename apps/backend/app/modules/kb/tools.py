@@ -10,13 +10,20 @@ from app.modules.kb.schemas import DocumentCreate
 
 async def _kb_search(actor: Actor, args: dict) -> dict:
     async with session_scope() as db:
+        model_egress = str(args.get("_model_egress") or "local")
+        if str(args.get("kind") or "") == "image":
+            items = await service.find_image_documents(
+                db, actor, query=str(args.get("query") or ""), limit=int(args.get("limit") or 6), model_egress=model_egress,
+                kb_id=str(args.get("kb_id")) if args.get("kb_id") else None,
+            )
+            return {"items": items, "count": len(items), "note": "这些是知识库图片文件。用户询问照片内容时，系统会把当前可访问的照片原图一并交给视觉模型。"}
         return await service.search(
             db,
             actor,
             str(args.get("query") or ""),
             kb_id=args.get("kb_id"),
             limit=int(args.get("limit") or 5),
-            model_egress=str(args.get("_model_egress") or "local"),
+            model_egress=model_egress,
         )
 
 
@@ -28,10 +35,13 @@ async def _kb_list(actor: Actor, _args: dict) -> dict:
 async def _kb_read_doc(actor: Actor, args: dict) -> dict:
     async with session_scope() as db:
         doc = await service.get_document(db, actor, str(args.get("document_id") or ""), model_egress=str(args.get("_model_egress") or "local"))
+        is_image = service.is_image_document_row(doc)
         return {
             "id": doc["id"],
             "title": doc["title"],
+            "is_image": is_image,
             "text": doc["text_content"][: int(args.get("max_chars") or 8000)],
+            "note": "这是知识库照片/图片；图片原图会在用户询问照片分析时作为视觉输入提供，不要把空文字当成文件不存在。" if is_image else "",
         }
 
 
@@ -51,7 +61,7 @@ TOOLS = (
     ToolSpec(
         name="kb_search",
         title="检索知识库",
-        description="按关键词检索当前用户可读的知识库切片，返回文档标题与片段。",
+        description="检索当前用户可读的知识库文本片段与照片/图片资料；kind=image 可按标题/文件名找照片或列出最近照片。用户问知识库照片内容时系统会自动附上可访问的照片原图。",
         permission="kb.knowledge",
         approval="auto",
         risk="low",
@@ -60,9 +70,9 @@ TOOLS = (
             "properties": {
                 "query": {"type": "string"},
                 "kb_id": {"type": "string"},
-                "limit": {"type": "integer", "default": 5},
+                "limit": {"type": "integer", "default": 6},
+                "kind": {"type": "string", "enum": ["all", "image"], "description": "image 只查照片/图片文件"},
             },
-            "required": ["query"],
         },
         handler=_kb_search,
     ),

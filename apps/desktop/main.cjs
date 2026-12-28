@@ -2,7 +2,7 @@ const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron')
 const path = require('node:path')
 const { createUpdateController } = require('./updater.cjs')
 const { registerFileController } = require('./file-open.cjs')
-const { loadPreferences, registerPreferences } = require('./preferences.cjs')
+const { loadPreferences, registerPreferences, getZoomFactor } = require('./preferences.cjs')
 const { createTrayController } = require('./tray.cjs')
 
 app.setAppUserModelId('com.entharness.desktop')
@@ -74,6 +74,8 @@ function createWindow() {
     },
   })
   mainWindow = win
+  win.webContents.setZoomFactor(getZoomFactor())
+  win.webContents.on('did-finish-load', () => { if (!win.isDestroyed()) win.webContents.setZoomFactor(getZoomFactor()) })
 
   win.webContents.session.setPermissionRequestHandler((webContents, permission, callback) => {
     const allowed = webContents === win.webContents && ['media', 'display-capture'].includes(permission)
