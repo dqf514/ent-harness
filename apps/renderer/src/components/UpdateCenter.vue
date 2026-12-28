@@ -40,7 +40,7 @@ onBeforeUnmount(() => unsubscribe?.())
         <p class="update-state">{{ stateText }}</p>
         <p v-if="state.message && state.state !== 'checking'" class="update-message">{{ state.message }}</p>
         <div v-if="['downloading', 'downloaded'].includes(state.state)" class="update-progress"><div><i :style="{ width: `${state.percent}%` }" /></div><span>{{ formatBytes(state.transferred) }} / {{ formatBytes(state.total) }}</span></div>
-        <div class="update-version"><span>当前版本 <b>{{ state.version || '0.7.0' }}</b></span><span v-if="state.updateVersion">新版本 <b>{{ state.updateVersion }}</b></span></div>
+        <div class="update-version"><span>当前版本 <b>{{ state.version || '0.7.1' }}</b></span><span v-if="state.updateVersion">新版本 <b>{{ state.updateVersion }}</b></span></div>
         <div class="update-actions">
           <button v-if="state.state === 'downloaded'" class="btn btn-primary" @click="install">重启并安装更新</button>
           <button v-else-if="state.state === 'available'" class="btn btn-primary" @click="download">下载更新</button>
