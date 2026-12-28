@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header
@@ -10,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.actor import Actor, LEVEL_RANK
 from app.core.db import get_db
-from app.core.errors import AppError
+from app.core.errors import AppError, Forbidden
 from app.core.security import create_access_token, hash_password
 from app.core.utils import utcnow
 from app.modules.iam.captcha import issue_captcha, verify_captcha
@@ -76,10 +77,11 @@ class AssignRoleRequest(BaseModel):
 
 
 class RolePayload(BaseModel):
-    code: str | None = None
-    name: str
-    description: str = ""
+    code: str | None = Field(default=None, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+    description: str = Field(default="", max_length=512)
     levels: dict[str, str] = Field(default_factory=dict)
+    is_active: bool | None = None
 
 
 class UserTagPayload(BaseModel):
@@ -89,7 +91,7 @@ class UserTagPayload(BaseModel):
     member_ids: list[str] = Field(default_factory=list, max_length=500)
 
 
-def _role_out(role: Role) -> dict:
+def _role_out(role: Role, member_count: int = 0, reference_count: int = 0) -> dict:
     return {
         "id": role.id,
         "code": role.code,
@@ -97,7 +99,42 @@ def _role_out(role: Role) -> dict:
         "description": role.description,
         "levels": role.levels,
         "is_system": role.is_system,
+        "is_active": bool(getattr(role, "is_active", True)),
+        "member_count": member_count,
+        "reference_count": reference_count,
     }
+
+
+async def _role_reference_map(db: AsyncSession) -> dict[str, int]:
+    from app.modules.workflow.assignees import assignee_rules
+    from app.modules.workflow.models import WorkflowDefinition
+
+    counts: dict[str, int] = {}
+    for (graph,) in (await db.execute(select(WorkflowDefinition.graph))).all():
+        role_ids = {
+            rule["id"]
+            for node in (graph or {}).get("nodes") or []
+            for rule in assignee_rules(node)
+            if rule.get("type") == "role" and rule.get("id")
+        }
+        for role_id in role_ids:
+            counts[role_id] = counts.get(role_id, 0) + 1
+    return counts
+
+
+async def _role_stats(db: AsyncSession, role_id: str) -> tuple[int, int]:
+    members = int((await db.execute(select(func.count(UserRole.id)).where(UserRole.role_id == role_id))).scalar() or 0)
+    refs = (await _role_reference_map(db)).get(role_id, 0)
+    return members, refs
+
+
+def _ensure_permission_ceiling(actor: Actor, levels: dict[str, str]) -> None:
+    """非超级管理员不能通过建角色、改权限或分配角色授出超出自身的权限。"""
+    if actor.is_system_admin:
+        return
+    for key, value in levels.items():
+        if value and value != "none" and not actor.can(key, value):
+            raise Forbidden(f"{key}:{value}")
 
 
 async def _assignments_for(db: AsyncSession, user_ids: list[str]) -> list[dict]:
@@ -197,8 +234,16 @@ async def list_roles(
     actor: Annotated[Actor, Depends(require("iam.roles", "read"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
-    roles = (await db.execute(select(Role).order_by(Role.code))).scalars().all()
-    return {"items": [_role_out(r) for r in roles]}
+    roles = (await db.execute(select(Role).order_by(Role.is_system.desc(), Role.code))).scalars().all()
+    member_rows = (await db.execute(select(UserRole.role_id, func.count(UserRole.id)).group_by(UserRole.role_id))).all()
+    member_counts = {role_id: int(count) for role_id, count in member_rows}
+    ref_counts = await _role_reference_map(db)
+    return {
+        "items": [
+            _role_out(r, member_counts.get(r.id, 0), ref_counts.get(r.id, 0))
+            for r in roles
+        ]
+    }
 
 
 @router.post("/iam/roles")
@@ -207,20 +252,30 @@ async def create_role(
     actor: Annotated[Actor, Depends(require("iam.roles", "edit"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
-    if not payload.code:
-        raise AppError("validation_error", "角色 code 必填", 422)
-    exists = (await db.execute(select(Role).where(Role.code == payload.code))).scalar_one_or_none()
+    code = (payload.code or "").strip()
+    name = payload.name.strip()
+    if not re.fullmatch(r"[a-z][a-z0-9_]{1,63}", code):
+        raise AppError("validation_error", "角色 code 需以小写字母开头，仅含小写字母、数字和下划线（2-64 位）", 422)
+    if not name:
+        raise AppError("validation_error", "角色名称不能为空", 422)
+    exists = (await db.execute(select(Role).where(Role.code == code))).scalar_one_or_none()
     if exists is not None:
         raise AppError("role_exists", "角色 code 已存在", 409)
     _validate_levels(payload.levels)
+    _ensure_permission_ceiling(actor, payload.levels)
     role = Role(
-        code=payload.code,
-        name=payload.name,
-        description=payload.description,
-        levels=payload.levels,
+        code=code,
+        name=name,
+        description=payload.description.strip(),
+        levels={k: v for k, v in payload.levels.items() if v != "none"},
         is_system=False,
+        is_active=True if payload.is_active is None else payload.is_active,
     )
     db.add(role)
+    await db.flush()
+    from app.modules.platform.audit import record_audit
+
+    await record_audit(db, actor, "iam.role.create", "iam_role", role.id, role.name, after={"code": code, "levels": role.levels, "is_active": role.is_active})
     await db.commit()
     await db.refresh(role)
     return _role_out(role)
@@ -236,13 +291,34 @@ async def update_role(
     role = await db.get(Role, role_id)
     if role is None:
         raise AppError("not_found", "角色不存在", 404)
-    _validate_levels(payload.levels)
-    role.name = payload.name
-    role.description = payload.description
-    role.levels = payload.levels
+    name = payload.name.strip()
+    if not name:
+        raise AppError("validation_error", "角色名称不能为空", 422)
+    if payload.code and payload.code.strip() != role.code:
+        raise AppError("validation_error", "角色 code 创建后不可修改", 422)
+    levels = {k: v for k, v in payload.levels.items() if v != "none"}
+    if role.code == "system_admin":
+        if name != role.name or levels != (role.levels or {}):
+            raise AppError("role_system", "系统管理员角色为保留角色，名称与权限不可修改", 400)
+        role.description = payload.description.strip()
+    else:
+        _validate_levels(levels)
+        _ensure_permission_ceiling(actor, levels)
+        if role.is_system and payload.is_active is False:
+            raise AppError("role_system", "内置角色不可停用；可调整权限，或使用自定义角色后停用", 400)
+        before = {"name": role.name, "levels": role.levels, "is_active": role.is_active}
+        role.name = name
+        role.description = payload.description.strip()
+        role.levels = levels
+        if not role.is_system and payload.is_active is not None:
+            role.is_active = payload.is_active
+        from app.modules.platform.audit import record_audit
+
+        await record_audit(db, actor, "iam.role.update", "iam_role", role.id, role.name, before=before, after={"name": role.name, "levels": role.levels, "is_active": role.is_active})
     await db.commit()
     await db.refresh(role)
-    return _role_out(role)
+    members, refs = await _role_stats(db, role.id)
+    return _role_out(role, members, refs)
 
 
 @router.delete("/iam/roles/{role_id}")
@@ -255,17 +331,20 @@ async def delete_role(
     if role is None:
         raise AppError("not_found", "角色不存在", 404)
     if role.is_system:
-        raise AppError("role_system", "系统内置角色不可删除", 400)
+        raise AppError("role_system", "系统内置角色不可删除；可调整权限或停用其授权", 400)
     assignments = (
         await db.execute(select(UserRole).where(UserRole.role_id == role_id))
     ).scalars().all()
     if assignments:
-        raise AppError("role_in_use", "角色仍有用户绑定，请先解绑", 400)
+        raise AppError("role_in_use", f"角色仍绑定 {len(assignments)} 名成员，请先在“角色成员”中解绑，或将角色停用", 400)
     from app.modules.workflow.assignees import reference_count
 
     references = await reference_count(db, "role", role.id)
     if references:
-        raise AppError("role_in_use", f"仍有 {references} 个流程模板引用该角色，请先移除流程中的角色来源", 409)
+        raise AppError("role_in_use", f"仍有 {references} 个流程模板引用该角色，请先移除流程中的角色来源或将角色停用", 409)
+    from app.modules.platform.audit import record_audit
+
+    await record_audit(db, actor, "iam.role.delete", "iam_role", role.id, role.name, before={"code": role.code, "levels": role.levels})
     await db.delete(role)
     await db.commit()
     return {"deleted": True}
@@ -273,6 +352,8 @@ async def delete_role(
 
 def _validate_levels(levels: dict[str, str]) -> None:
     for key, value in levels.items():
+        if not isinstance(key, str) or not key.strip():
+            raise AppError("validation_error", "权限 key 无效", 422)
         if value not in LEVEL_RANK:
             raise AppError("validation_error", f"无效的权限级别：{key}={value}", 422)
 
@@ -367,6 +448,8 @@ async def create_user(
         ).first()
         if email_exists:
             raise AppError("email_exists", "邮箱已被其他用户使用", 409)
+    if payload.is_system_admin and not actor.is_system_admin:
+        raise Forbidden("iam.users.super_admin")
     user = User(
         username=payload.username,
         display_name=payload.display_name or payload.username,
@@ -441,8 +524,13 @@ async def assign_role(
     ).scalar_one_or_none()
     if role is None:
         raise AppError("not_found", "角色不存在", 404)
+    if not role.is_active:
+        raise AppError("role_inactive", "已停用的角色不能分配给成员，请先启用", 400)
+    _ensure_permission_ceiling(actor, role.levels or {})
     if payload.scope_type not in ("global", "company", "department"):
         raise AppError("validation_error", "无效的数据范围", 422)
+    if payload.scope_type != "global" and not payload.scope_id:
+        raise AppError("validation_error", "非全局范围必须指定公司或部门 ID", 422)
     existing = (
         await db.execute(
             select(UserRole).where(

@@ -149,7 +149,7 @@ async def build_actor(db: AsyncSession, user_id: str) -> Actor | None:
     role_ids = {a.role_id for a in assignments}
     roles: dict[str, Role] = {}
     if role_ids:
-        rows = (await db.execute(select(Role).where(Role.id.in_(role_ids)))).scalars().all()
+        rows = (await db.execute(select(Role).where(Role.id.in_(role_ids), Role.is_active.is_(True)))).scalars().all()
         roles = {r.id: r for r in rows}
 
     permissions: dict[str, str] = {}

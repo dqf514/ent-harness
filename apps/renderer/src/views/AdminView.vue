@@ -5,6 +5,7 @@ import { api, ApiError } from '../api/client'
 import Icon from '../components/Icon.vue'
 import AuditPanel from '../components/AuditPanel.vue'
 import OrgPanel from '../components/OrgPanel.vue'
+import RoleManagerPanel from '../components/RoleManagerPanel.vue'
 import SystemSettingsPanel from '../components/SystemSettingsPanel.vue'
 import UserTagsPanel from '../components/UserTagsPanel.vue'
 import { useSessionStore } from '../stores/session'
@@ -17,6 +18,9 @@ interface RoleItem {
   description: string
   levels: Record<string, string>
   is_system: boolean
+  is_active?: boolean
+  member_count?: number
+  reference_count?: number
 }
 
 interface Assignment {
@@ -39,7 +43,7 @@ interface UserItem {
   roles: Assignment[]
 }
 
-type Tab = 'matrix' | 'users' | 'tags' | 'org' | 'audit' | 'tokens' | 'settings'
+type Tab = 'roles' | 'matrix' | 'users' | 'tags' | 'org' | 'audit' | 'tokens' | 'settings'
 
 interface PersonalToken {
   id: string
@@ -53,7 +57,8 @@ interface PersonalToken {
 
 const session = useSessionStore()
 const tabs: { id: Tab; label: string }[] = [
-  { id: 'matrix', label: '角色权限矩阵' },
+  { id: 'roles', label: '角色管理' },
+  { id: 'matrix', label: '权限矩阵对比' },
   { id: 'users', label: '用户' },
   { id: 'tags', label: '人员标签' },
   { id: 'org', label: '组织架构' },
@@ -61,7 +66,7 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'settings', label: '系统设置' },
   { id: 'tokens', label: '个人令牌' },
 ]
-const tab = ref<Tab>('matrix')
+const tab = ref<Tab>('roles')
 const forbidden = ref(false)
 const error = ref('')
 const toast = ref('')
@@ -352,6 +357,7 @@ onMounted(loadAll)
           新建用户
         </button>
         <template v-if="tab === 'matrix'">
+          <button class="btn" @click="tab = 'roles'">管理自定义角色</button>
           <span v-if="dirtyRoles.length" class="chip chip-warning">{{ dirtyRoles.length }} 个角色有改动</span>
           <button class="btn btn-primary" :disabled="!dirtyRoles.length || saving" @click="saveMatrix">
             {{ saving ? '保存中…' : '保存修改' }}
@@ -377,6 +383,9 @@ onMounted(loadAll)
     <template v-else>
       <div v-if="error" class="alert">{{ error }}</div>
 
+      <!-- 角色管理（自定义增删改、成员分配） -->
+      <RoleManagerPanel v-if="tab === 'roles'" @changed="loadRoles(); loadUsers()" />
+
       <!-- 权限矩阵 -->
       <div v-if="tab === 'matrix'" class="card matrix-card">
         <div v-if="loading" class="state">加载中…</div>
@@ -387,7 +396,7 @@ onMounted(loadAll)
                 <tr>
                   <th class="perm-col">权限</th>
                   <th v-for="role in roles" :key="role.id" class="role-col">
-                    <div class="role-name">{{ role.name }}</div>
+                    <div class="role-name">{{ role.name }}<span v-if="role.is_active === false" class="role-inactive-tag">（停用）</span></div>
                     <div class="role-code">{{ role.code }}</div>
                   </th>
                 </tr>
@@ -448,7 +457,7 @@ onMounted(loadAll)
               <button class="chip-x" title="移除" @click="removeRole(user, a)">×</button>
             </span>
             <select v-model="assignChoice[user.id]" class="small-select">
-              <option v-for="role in roles.filter((r) => !user.roles.some((a) => a.role_code === r.code))" :key="role.id" :value="role.code">
+              <option v-for="role in roles.filter((r) => r.is_active !== false && !user.roles.some((a) => a.role_code === r.code))" :key="role.id" :value="role.code">
                 {{ role.name }}
               </option>
             </select>
@@ -660,6 +669,10 @@ onMounted(loadAll)
 
 .role-name {
   font-size: var(--text-sm);
+}
+.role-inactive-tag {
+  color: var(--text-tertiary);
+  font-size: 10px;
 }
 
 .role-code {

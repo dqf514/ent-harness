@@ -73,9 +73,9 @@ async def validate_references(db: AsyncSession, graph: dict) -> None:
     tag_ids = {rule["id"] for rule in rules if rule["type"] == "tag"}
     user_ids = {rule["id"] for rule in rules if rule["type"] == "user"}
     if role_ids:
-        found = set((await db.execute(select(Role.id).where(Role.id.in_(role_ids)))).scalars().all())
+        found = set((await db.execute(select(Role.id).where(Role.id.in_(role_ids), Role.is_active.is_(True)))).scalars().all())
         if found != role_ids:
-            raise AppError("invalid_assignee", "流程包含不存在的角色，请重新选择", 422)
+            raise AppError("invalid_assignee", "流程包含不存在或已停用的角色，请重新选择", 422)
     if tag_ids:
         found = set((await db.execute(select(UserTag.id).where(UserTag.id.in_(tag_ids), UserTag.is_active.is_(True)))).scalars().all())
         if found != tag_ids:
@@ -105,7 +105,8 @@ async def _role_users(db: AsyncSession, role_id: str) -> list[str]:
     return list((await db.execute(
         select(User.id)
         .join(UserRole, UserRole.user_id == User.id)
-        .where(UserRole.role_id == role_id, User.is_active.is_(True))
+        .join(Role, Role.id == UserRole.role_id)
+        .where(UserRole.role_id == role_id, Role.is_active.is_(True), User.is_active.is_(True))
         .order_by(User.display_name, User.id)
     )).scalars().all())
 
@@ -147,7 +148,7 @@ async def assignee_options(db: AsyncSession, actor: Actor) -> dict:
     users = (await db.execute(
         select(User).where(User.is_active.is_(True)).order_by(User.display_name, User.id)
     )).scalars().all()
-    roles = (await db.execute(select(Role).order_by(Role.name, Role.id))).scalars().all()
+    roles = (await db.execute(select(Role).where(Role.is_active.is_(True)).order_by(Role.name, Role.id))).scalars().all()
     tags = (await db.execute(
         select(UserTag).where(UserTag.is_active.is_(True)).order_by(UserTag.name, UserTag.id)
     )).scalars().all()
