@@ -1,16 +1,105 @@
 from __future__ import annotations
 
+import asyncio
 import re
+from io import BytesIO
+from pathlib import Path
+from uuid import uuid4
 
+from fastapi import UploadFile
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.actor import Actor
+from app.core.config import settings
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.errors import AppError
+from app.core.security import create_file_token
 from app.modules.iam.models import Role, User, UserBankAccount, UserEmergencyContact, UserRole
 from app.modules.iam.profile_schemas import ProfileUpdate
 from app.modules.people.models import Employee
+
+
+def _avatar_root() -> Path:
+    return (Path(settings.upload_dir) / "avatars").resolve()
+
+
+def _avatar_url(user: User, actor: Actor) -> str:
+    if not user.avatar_path:
+        return ""
+    token = create_file_token(actor.user_id, session_version=actor.session_version)
+    version = Path(user.avatar_path).stem[-12:]
+    return f"{settings.api_prefix}/iam/avatars/{user.id}?t={token}&v={version}"
+
+
+def _unlink_avatar(stored_path: str) -> None:
+    if not stored_path:
+        return
+    try:
+        path = Path(stored_path).resolve()
+        root = _avatar_root()
+        if path.parent != root and root in path.parents:
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _encode_avatar(raw: bytes) -> bytes:
+    if len(raw) > 8 * 1024 * 1024:
+        raise AppError("avatar_too_large", "头像原图不能超过 8MB", 422)
+    try:
+        with Image.open(BytesIO(raw)) as source:
+            if source.format not in ("JPEG", "PNG", "WEBP"):
+                raise AppError("invalid_avatar", "仅支持 JPG、PNG 或 WebP 头像图片", 422)
+            if source.width * source.height > 40_000_000:
+                raise AppError("avatar_too_large", "头像图片像素尺寸过大，请裁剪后重试", 422)
+            source.load()
+            image = ImageOps.exif_transpose(source).convert("RGB")
+    except AppError:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise AppError("invalid_avatar", "上传内容不是有效的头像图片", 422) from exc
+    side = min(image.width, image.height)
+    left, top = (image.width - side) // 2, (image.height - side) // 2
+    cropped = image.crop((left, top, left + side, top + side)).resize((512, 512), Image.Resampling.LANCZOS)
+    output = BytesIO()
+    cropped.save(output, format="JPEG", quality=88, optimize=True)
+    return output.getvalue()
+
+
+async def upload_avatar(db: AsyncSession, actor: Actor, file: UploadFile) -> dict:
+    user = await db.get(User, actor.user_id)
+    if user is None:
+        raise AppError("not_found", "用户不存在", 404)
+    raw = await file.read(8 * 1024 * 1024 + 1)
+    content = await asyncio.to_thread(_encode_avatar, raw)
+    target_dir = _avatar_root() / user.id
+    await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
+    target = (target_dir / f"{uuid4().hex}.jpg").resolve()
+    if _avatar_root() not in target.parents:
+        raise AppError("forbidden", "头像路径无效", 400)
+    await asyncio.to_thread(target.write_bytes, content)
+    previous = user.avatar_path
+    user.avatar_path = str(target)
+    from app.modules.platform.audit import record_audit
+
+    await record_audit(db, actor, "iam.profile.avatar.update", "iam_user", user.id, user.display_name, after={"avatar_updated": True})
+    await db.commit()
+    if previous != str(target):
+        await asyncio.to_thread(_unlink_avatar, previous)
+    return await get_profile(db, actor)
+
+
+async def delete_avatar(db: AsyncSession, actor: Actor) -> dict:
+    user = await db.get(User, actor.user_id)
+    if user is None:
+        raise AppError("not_found", "用户不存在", 404)
+    previous = user.avatar_path
+    user.avatar_path = ""
+    await db.commit()
+    await asyncio.to_thread(_unlink_avatar, previous)
+    return await get_profile(db, actor)
 
 
 def _phone(value: str, label: str) -> str:
@@ -56,6 +145,7 @@ async def get_profile(db: AsyncSession, actor: Actor) -> dict:
         .order_by(UserEmergencyContact.is_primary.desc(), UserEmergencyContact.created_at)
     )).scalars().all()
     return {
+        "avatar_url": _avatar_url(user, actor),
         "display_name": user.display_name or (employee.name if employee else user.username),
         "phone": user.phone or (employee.phone if employee else ""),
         "username": user.username,

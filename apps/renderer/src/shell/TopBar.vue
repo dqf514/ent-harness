@@ -18,8 +18,11 @@ const clientOpenBusy = ref(false), clientModalOpen = ref(false), clientDownloade
 const accountRef = ref<HTMLElement | null>(null)
 interface DownloadItem { platform: string; arch: string; version: string; filename: string; url: string }
 let windowsDownload: DownloadItem | null = null
-const avatarUrl = computed(() => preferencesState.value.avatar)
+const serverAvatar = ref('')
+const avatarUrl = computed(() => serverAvatar.value || preferencesState.value.avatar)
 const isDesktop = Boolean(window.entDesktop)
+const mobileOverride = ref(sessionStorage.getItem('ent.mobile.override') === '1')
+function backToMobile(): void { sessionStorage.removeItem('ent.mobile.override'); mobileOverride.value = false; void router.push('/m/workspace') }
 
 function openProfile(): void {
   menuOpen.value = false
@@ -86,6 +89,13 @@ function onPointerDown(event: PointerEvent): void {
   if (!accountRef.value?.contains(event.target as Node)) menuOpen.value = false
 }
 function onKeydown(event: KeyboardEvent): void { if (event.key === 'Escape') menuOpen.value = false }
+async function loadServerAvatar(): Promise<void> {
+  try { serverAvatar.value = (await api<{ avatar_url?: string }>('/iam/profile')).avatar_url || '' } catch { /* 保留本地偏好头像 */ }
+}
+function onAvatarUpdated(event: Event): void {
+  const url = (event as CustomEvent<{ avatar_url?: string }>).detail?.avatar_url
+  if (url !== undefined) serverAvatar.value = url
+}
 
 watch(
   [() => props.title, () => session.meta?.app.name],
@@ -93,18 +103,21 @@ watch(
   { immediate: true },
 )
 onMounted(() => {
+  void loadServerAvatar()
   document.addEventListener('pointerdown', onPointerDown)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('ent:avatar-updated', onAvatarUpdated)
 })
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onPointerDown)
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('ent:avatar-updated', onAvatarUpdated)
 })
 </script>
 
 <template>
   <header class="topbar">
-    <div class="topbar-title">{{ title }}</div>
+    <div class="topbar-title">{{ title }}<button v-if="mobileOverride" class="back-mobile-btn" @click="backToMobile">返回手机版</button></div>
 
     <button class="search-pill" @click="emit('open-palette')">
       <Icon name="search" :size="15" :stroke-width="1.9" />
@@ -153,7 +166,8 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
 }
-.topbar-title { min-width: 96px; font-size: var(--text-md); font-weight: 600; letter-spacing: -0.005em; }
+.topbar-title { min-width: 96px; display: flex; align-items: center; gap: 10px; font-size: var(--text-md); font-weight: 600; letter-spacing: -0.005em; }
+.back-mobile-btn { padding: 5px 8px; border: 1px solid var(--accent-soft); border-radius: 7px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 500; }
 .search-pill {
   -webkit-app-region: no-drag;
   flex: 1;

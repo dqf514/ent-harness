@@ -23,6 +23,12 @@ import PeopleView from './views/PeopleView.vue'
 import PlaceholderView from './views/PlaceholderView.vue'
 import SetupView from './views/SetupView.vue'
 import WorkflowView from './views/WorkflowView.vue'
+import MobileShell from './mobile/MobileShell.vue'
+import MobileWorkspace from './mobile/MobileWorkspace.vue'
+import MobileMessages from './mobile/MobileMessages.vue'
+import MobileApprovals from './mobile/MobileApprovals.vue'
+import MobileProfile from './mobile/MobileProfile.vue'
+import { isMobileBrowser } from './mobile/state'
 
 const routes: RouteRecordRaw[] = [
   { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
@@ -30,6 +36,17 @@ const routes: RouteRecordRaw[] = [
   { path: '/connect', name: 'client-connect', component: ClientConnectView, meta: { public: true, allowAuthenticated: true } },
   { path: '/password', name: 'password', component: ChangePasswordView, meta: { title: '修改密码' } },
   { path: '/setup', name: 'setup', component: SetupView, meta: { title: '企业初始化' } },
+  {
+    path: '/m',
+    component: MobileShell,
+    children: [
+      { path: '', redirect: '/m/workspace' },
+      { path: 'workspace', name: 'mobile-workspace', component: MobileWorkspace, meta: { title: '工作台' } },
+      { path: 'messages', name: 'mobile-messages', component: MobileMessages, meta: { title: '消息' } },
+      { path: 'approval', name: 'mobile-approval', component: MobileApprovals, meta: { title: '审批' } },
+      { path: 'me', name: 'mobile-me', component: MobileProfile, meta: { title: '我的' } },
+    ],
+  },
   {
     path: '/',
     component: AppShell,
@@ -78,6 +95,12 @@ router.beforeEach(async (to) => {
   }
   if (to.path !== '/password' && session.actor.must_change_password) {
     return { path: '/password', query: { redirect: to.fullPath } }
+  }
+  if (isMobileBrowser() && !to.path.startsWith('/m') && sessionStorage.getItem('ent.mobile.override') !== '1') {
+    if (to.path === '/' || to.path === '/apps/ai') return '/m/workspace'
+    if (to.path === '/inbox') return '/m/messages'
+    if (to.path === '/apps/workflow') return '/m/approval'
+    if (to.path.startsWith('/apps/')) return '/m/workspace'
   }
   const requiredPermission = PERMISSION_HINTS[String(to.name)]
   if (requiredPermission && !session.actor.is_system_admin) {

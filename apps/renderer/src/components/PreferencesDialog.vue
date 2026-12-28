@@ -7,7 +7,7 @@ import { loadPreferences, preferencesState, savePreferences, type DesktopPrefere
 
 const props = defineProps<{ initialTab?: string }>()
 const emit = defineEmits<{ close: [] }>()
-const session = useSessionStore(), tab = ref(props.initialTab || 'general'), saving = ref(false), error = ref(''), version = ref('0.6.7')
+const session = useSessionStore(), tab = ref(props.initialTab || 'general'), saving = ref(false), error = ref(''), version = ref('0.7.0')
 const local = ref<DesktopPreferences>({ ...preferencesState.value })
 const memories = ref<any[]>([]), memoryText = ref(''), memoryLoading = ref(false), memoryEditing = ref<any>(null), memoryDraft = ref('')
 const tabs = [{ id: 'general', label: '通用设置', icon: 'settings' }, { id: 'appearance', label: '外观与头像', icon: 'sun' }, { id: 'memory', label: '个人记忆', icon: 'sparkles' }, { id: 'about', label: '关于', icon: 'cpu' }]

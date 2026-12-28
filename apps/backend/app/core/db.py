@@ -43,6 +43,7 @@ async def init_db() -> None:
             ("iam_users", "must_change_password", "BOOLEAN DEFAULT FALSE"),
             ("iam_users", "password_changed_at", "DATETIME"),
             ("iam_users", "session_version", "INTEGER DEFAULT 0"),
+            ("iam_users", "avatar_path", "VARCHAR(500) DEFAULT ''"),
             ("wf_instances", "definition_version", "INTEGER DEFAULT 1"),
             ("wf_instances", "definition_snapshot", "JSON"),
             ("wf_instances", "form_schema_snapshot", "JSON DEFAULT '[]'"),
