@@ -1,7 +1,7 @@
 {
   "name": "@ent/desktop",
   "private": true,
-  "version": "0.6.5",
+  "version": "0.6.7",
   "description": "WorkSpace desktop shell (Electron)",
   "author": "WorkSpace contributors",
   "main": "main.cjs",

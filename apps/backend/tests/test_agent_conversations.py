@@ -1,5 +1,7 @@
 """AI 会话持久化、后台执行、附件和反馈测试。"""
 import asyncio
+import logging
+logging.getLogger("httpx").setLevel(logging.ERROR)
 from io import BytesIO
 
 from PIL import Image
@@ -42,7 +44,7 @@ def _mock_dsh(monkeypatch, captured):
 
 
 async def _wait_done(client, conversation_id, token):
-    for _ in range(400):
+    for _ in range(200):
         detail = await client.get(f"/api/v1/agent/conversations/{conversation_id}", headers=_h(token))
         assert detail.status_code == 200, detail.text
         if detail.json()["messages"][-1]["status"] in ("done", "failed"):

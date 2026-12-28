@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 
 from datetime import datetime
@@ -93,6 +94,23 @@ async def _unread_count(db: AsyncSession, conv_id: str, member: ConversationMemb
     return int((await db.execute(stmt)).scalar_one() or 0)
 
 
+async def _latest_message(db: AsyncSession, conv_id: str, *, include_deleted: bool = False) -> ChatMessage | None:
+    stmt = select(ChatMessage).where(ChatMessage.conversation_id == conv_id)
+    if not include_deleted:
+        stmt = stmt.where(ChatMessage.deleted_at.is_(None))
+    return (await db.execute(stmt.order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(1))).scalars().first()
+
+
+async def _refresh_conversation_preview(db: AsyncSession, conv: Conversation) -> None:
+    latest = await _latest_message(db, conv.id)
+    if latest is None:
+        conv.last_message_at = None
+        conv.last_message_preview = ""
+    else:
+        conv.last_message_at = latest.created_at
+        conv.last_message_preview = _preview(latest.content_type, latest.content, latest.attachments or [])
+
+
 async def _conversation_out(db: AsyncSession, conv: Conversation, actor: Actor, member: ConversationMember) -> dict:
     members = (
         await db.execute(select(ConversationMember).where(ConversationMember.conversation_id == conv.id))
@@ -104,6 +122,10 @@ async def _conversation_out(db: AsyncSession, conv: Conversation, actor: Actor, 
         other_user = users.get(other.user_id) if other else None
         name = (other_user.display_name or other_user.username) if other_user else "私聊"
     unread = await _unread_count(db, conv.id, member)
+    latest = await _latest_message(db, conv.id)
+    sender = users.get(latest.sender_id) if latest and latest.sender_id else None
+    last_sender = (sender.display_name or sender.username) if sender else ""
+    last_preview = _preview(latest.content_type, latest.content, latest.attachments or []) if latest else ""
     return {
         "id": conv.id,
         "type": conv.type,
@@ -115,7 +137,10 @@ async def _conversation_out(db: AsyncSession, conv: Conversation, actor: Actor, 
         "my_role": member.role,
         "unread": unread,
         "last_message_at": _iso(conv.last_message_at),
-        "last_message_preview": conv.last_message_preview,
+        "last_message_preview": last_preview,
+        "last_message_sender": last_sender,
+        "is_pinned": member.pinned_at is not None,
+        "pinned_at": _iso(member.pinned_at),
         "last_read_at": _iso(member.last_read_at),
         "members": [
             {
@@ -199,12 +224,12 @@ async def list_conversations(db: AsyncSession, actor: Actor, q: str = "") -> dic
         out = await _conversation_out(db, conv, actor, member_by_conv[conv.id])
         if q.strip():
             needle = q.strip().lower()
-            haystack = f"{out['name']} {out['last_message_preview']}".lower()
+            haystack = f"{out['name']} {out['last_message_preview']} {out['last_message_sender']}".lower()
             if needle not in haystack:
                 continue
         out.pop("members", None)
         items.append(out)
-    items.sort(key=lambda c: c["last_message_at"] or c["created_at"] or "", reverse=True)
+    items.sort(key=lambda c: (1 if c["is_pinned"] else 0, c["last_message_at"] or c["created_at"] or ""), reverse=True)
     return {"items": items}
 
 
@@ -225,6 +250,16 @@ async def hide_conversation(db: AsyncSession, actor: Actor, conv_id: str) -> dic
     await record_audit(db, actor, "chat.conversation.hide", "chat_conversation", conv_id, context={"scope": "current_user"})
     await db.commit()
     return {"hidden": True}
+
+
+async def set_pinned(db: AsyncSession, actor: Actor, conv_id: str, pinned: bool) -> dict:
+    member = await _require_member(db, conv_id, actor)
+    member.pinned_at = utcnow() if pinned else None
+    from app.modules.platform.audit import record_audit
+
+    await record_audit(db, actor, "chat.conversation.pin", "chat_conversation", conv_id, context={"scope": "current_user", "pinned": pinned})
+    await db.commit()
+    return {"is_pinned": pinned}
 
 
 async def get_or_create_direct(db: AsyncSession, actor: Actor, other_user_id: str) -> dict:
@@ -385,6 +420,26 @@ def _add_system_message(db: AsyncSession, conv: Conversation, actor: Actor, cont
     return message
 
 
+async def _serialize_messages(db: AsyncSession, rows: list[ChatMessage]) -> list[dict]:
+    if not rows:
+        return []
+    conv_id = rows[0].conversation_id
+    members = (
+        await db.execute(select(ConversationMember).where(ConversationMember.conversation_id == conv_id))
+    ).scalars().all()
+    read_map = {m.user_id: m.last_read_at for m in members}
+    user_ids = {m.sender_id for m in rows if m.sender_id} | {m.user_id for m in members}
+    reply_ids = {m.reply_to_id for m in rows if m.reply_to_id}
+    replies: dict[str, ChatMessage] = {}
+    if reply_ids:
+        for r in (await db.execute(select(ChatMessage).where(ChatMessage.id.in_(list(reply_ids))))).scalars().all():
+            replies[r.id] = r
+            if r.sender_id:
+                user_ids.add(r.sender_id)
+    users = await _load_users(db, user_ids)
+    return [_message_out(m, users, read_map, replies.get(m.reply_to_id or "")) for m in rows]
+
+
 async def list_messages(
     db: AsyncSession, actor: Actor, conv_id: str, before: str | None = None, limit: int = 50
 ) -> dict:
@@ -402,22 +457,29 @@ async def list_messages(
     rows = rows[:limit]
     rows.reverse()
 
-    members = (
-        await db.execute(select(ConversationMember).where(ConversationMember.conversation_id == conv_id))
-    ).scalars().all()
-    read_map = {m.user_id: m.last_read_at for m in members}
-    user_ids = {m.sender_id for m in rows if m.sender_id} | {m.user_id for m in members}
-    reply_ids = {m.reply_to_id for m in rows if m.reply_to_id}
-    replies: dict[str, ChatMessage] = {}
-    if reply_ids:
-        for r in (await db.execute(select(ChatMessage).where(ChatMessage.id.in_(list(reply_ids))))).scalars().all():
-            replies[r.id] = r
-            if r.sender_id:
-                user_ids.add(r.sender_id)
-    users = await _load_users(db, user_ids)
+    return {"items": await _serialize_messages(db, rows), "has_more": has_more}
+
+
+async def messages_around(db: AsyncSession, actor: Actor, conv_id: str, message_id: str) -> dict:
+    await _require_member(db, conv_id, actor)
+    target = await db.get(ChatMessage, message_id)
+    if target is None or target.conversation_id != conv_id:
+        raise AppError("not_found", "目标消息不存在或不属于该会话", 404)
+    boundary = _naive(target.created_at)
+    before = list((await db.execute(
+        select(ChatMessage).where(ChatMessage.conversation_id == conv_id, ChatMessage.created_at < boundary)
+        .order_by(ChatMessage.created_at.desc()).limit(26)
+    )).scalars().all())
+    after = list((await db.execute(
+        select(ChatMessage).where(ChatMessage.conversation_id == conv_id, ChatMessage.created_at > boundary)
+        .order_by(ChatMessage.created_at.asc()).limit(26)
+    )).scalars().all())
+    has_more_before, has_more_after = len(before) > 25, len(after) > 25
+    rows = [*reversed(before[:25]), target, *after[:25]]
     return {
-        "items": [_message_out(m, users, read_map, replies.get(m.reply_to_id or "")) for m in rows],
-        "has_more": has_more,
+        "items": await _serialize_messages(db, rows),
+        "has_more_before": has_more_before,
+        "has_more_after": has_more_after,
     }
 
 
@@ -523,6 +585,8 @@ async def recall_message(db: AsyncSession, actor: Actor, message_id: str) -> dic
         raise AppError("forbidden", "只能撤回自己发送的消息", 403)
     if message.deleted_at is None:
         message.deleted_at = utcnow()
+        if conv is not None:
+            await _refresh_conversation_preview(db, conv)
         await db.commit()
     ids = await _member_ids(db, message.conversation_id)
     await hub.send_to_users(ids, {
@@ -544,6 +608,11 @@ async def edit_message(db: AsyncSession, actor: Actor, message_id: str, payload:
         raise AppError("invalid_message", "该消息不支持编辑", 400)
     message.content = payload.content
     message.edited_at = utcnow()
+    latest = await _latest_message(db, message.conversation_id)
+    if latest is not None and latest.id == message.id:
+        conv = await db.get(Conversation, message.conversation_id)
+        if conv is not None:
+            conv.last_message_preview = _preview(message.content_type, message.content, message.attachments or [])
     await db.commit()
     await db.refresh(message)
     ids = await _member_ids(db, message.conversation_id)
@@ -560,43 +629,74 @@ async def edit_message(db: AsyncSession, actor: Actor, message_id: str, payload:
     return out
 
 
-async def search_messages(db: AsyncSession, actor: Actor, q: str, limit: int = 30) -> dict:
-    keyword = q.strip()
+async def search_messages(db: AsyncSession, actor: Actor, q: str, limit: int = 30, conv_id: str = "") -> dict:
+    keyword = q.strip()[:200]
     if not keyword:
         return {"items": []}
-    member_conv_ids = (
-        await db.execute(select(ConversationMember.conversation_id).where(ConversationMember.user_id == actor.user_id))
-    ).scalars().all()
+    if conv_id:
+        await _require_member(db, conv_id, actor)
+        member_conv_ids = [conv_id]
+    else:
+        member_conv_ids = list((await db.execute(
+            select(ConversationMember.conversation_id).where(
+                ConversationMember.user_id == actor.user_id,
+                ConversationMember.hidden_at.is_(None),
+            )
+        )).scalars().all())
     if not member_conv_ids:
         return {"items": []}
-    rows = (
-        await db.execute(
-            select(ChatMessage)
-            .where(
-                ChatMessage.conversation_id.in_(list(member_conv_ids)),
-                ChatMessage.deleted_at.is_(None),
-                ChatMessage.content_type != "system",
-                ChatMessage.content.ilike(f"%{keyword}%"),
-            )
-            .order_by(ChatMessage.created_at.desc())
-            .limit(min(max(limit, 1), 100))
-        )
-    ).scalars().all()
-    users = await _load_users(db, {m.sender_id for m in rows if m.sender_id})
+    like = f"%{keyword}%"
+    base_filter = (
+        ChatMessage.conversation_id.in_(list(member_conv_ids)),
+        ChatMessage.deleted_at.is_(None),
+        ChatMessage.content_type != "system",
+    )
+    content_rows = list((await db.execute(
+        select(ChatMessage).where(*base_filter, ChatMessage.content.ilike(like))
+        .order_by(ChatMessage.created_at.desc()).limit(min(max(limit * 3, 50), 300))
+    )).scalars().all())
+    attachment_candidates = list((await db.execute(
+        select(ChatMessage).where(*base_filter, ChatMessage.content_type.in_(("file", "image")))
+        .order_by(ChatMessage.created_at.desc()).limit(500)
+    )).scalars().all())
+    needle = keyword.lower()
+    matched_files = [
+        row for row in attachment_candidates
+        if needle in json.dumps(row.attachments or [], ensure_ascii=False).lower()
+    ]
+    merged = {row.id: row for row in [*content_rows, *matched_files]}
+    rows = sorted(merged.values(), key=lambda row: (row.created_at, row.id), reverse=True)[:min(max(limit, 1), 100)]
+    if not rows:
+        return {"items": []}
+    conv_ids = list({m.conversation_id for m in rows})
     convs = {
-        c.id: c
-        for c in (await db.execute(select(Conversation).where(Conversation.id.in_([m.conversation_id for m in rows])))).scalars().all()
+        c.id: c for c in (await db.execute(select(Conversation).where(Conversation.id.in_(conv_ids)))).scalars().all()
     }
-    return {
-        "items": [
-            {
-                "id": m.id,
-                "conversation_id": m.conversation_id,
-                "conversation_name": convs[m.conversation_id].name if convs.get(m.conversation_id) else "",
-                "sender_name": (users[m.sender_id].display_name or users[m.sender_id].username) if m.sender_id in users else "系统",
-                "content": m.content[:200],
-                "created_at": _iso(m.created_at),
-            }
-            for m in rows
-        ]
-    }
+    member_rows = (await db.execute(select(ConversationMember).where(ConversationMember.conversation_id.in_(conv_ids)))).scalars().all()
+    users = await _load_users(db, {m.sender_id for m in rows if m.sender_id} | {m.user_id for m in member_rows})
+    direct_names: dict[str, str] = {}
+    for member in member_rows:
+        conv = convs.get(member.conversation_id)
+        if conv and conv.type == "direct" and member.user_id != actor.user_id:
+            user = users.get(member.user_id)
+            if user:
+                direct_names[conv.id] = user.display_name or user.username
+    result = []
+    for message in rows:
+        conv = convs.get(message.conversation_id)
+        sender = users.get(message.sender_id) if message.sender_id else None
+        source = message.content or next((str(item.get("name") or "") for item in (message.attachments or []) if isinstance(item, dict)), "")
+        position = source.lower().find(keyword.lower())
+        start = max(0, (position if position >= 0 else 0) - 60)
+        snippet = source[start:start + 220]
+        result.append({
+            "id": message.id,
+            "conversation_id": message.conversation_id,
+            "conversation_name": direct_names.get(message.conversation_id, conv.name if conv else "") or "私聊",
+            "conversation_type": conv.type if conv else "direct",
+            "sender_name": (sender.display_name or sender.username) if sender else "系统",
+            "content_type": message.content_type,
+            "content": snippet,
+            "created_at": _iso(message.created_at),
+        })
+    return {"items": result}

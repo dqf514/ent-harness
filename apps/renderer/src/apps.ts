@@ -12,8 +12,8 @@ export interface AppDef {
 
 export const APP_SECTIONS: Record<AppSection, string> = {
   intelligence: '智能工作',
-  collaboration: '协同办公',
-  business: '业务管理',
+  collaboration: '沟通与流程',
+  business: '业务运营',
   resources: '知识与数据',
   insight: '经营洞察',
   management: '平台管理',
@@ -21,19 +21,19 @@ export const APP_SECTIONS: Record<AppSection, string> = {
 
 export const APPS: AppDef[] = [
   { id: 'ai', name: '工作台', icon: 'sparkles', to: '/apps/ai', section: 'intelligence' },
-  { id: 'inbox', name: '消息', icon: 'inbox', to: '/inbox', section: 'collaboration' },
-  { id: 'mail', name: '邮件', icon: 'inbox', to: '/apps/mail', section: 'collaboration' },
-  { id: 'workflow', name: '流程', icon: 'git-branch', to: '/apps/workflow', section: 'collaboration' },
+  { id: 'inbox', name: '消息', icon: 'message-circle', to: '/inbox', section: 'collaboration' },
+  { id: 'mail', name: '邮件', icon: 'mail', to: '/apps/mail', section: 'collaboration' },
+  { id: 'workflow', name: '流程', icon: 'workflow', to: '/apps/workflow', section: 'collaboration' },
   { id: 'meeting', name: '会议', icon: 'video', to: '/apps/meeting', section: 'collaboration' },
-  { id: 'crm', name: '客户', icon: 'users', to: '/apps/crm', section: 'business' },
-  { id: 'finance', name: '财务', icon: 'wallet', to: '/apps/finance', section: 'business' },
-  { id: 'people', name: '人事', icon: 'users', to: '/apps/people', section: 'business' },
-  { id: 'inventory', name: '物料', icon: 'package', to: '/apps/inventory', section: 'business' },
-  { id: 'kb', name: '知识库', icon: 'library', to: '/apps/kb', section: 'resources' },
-  { id: 'datatable', name: '数据表', icon: 'grid', to: '/apps/datatable', section: 'resources' },
-  { id: 'dashboard', name: '看板', icon: 'chart', to: '/apps/dashboard', section: 'insight' },
-  { id: 'agent', name: 'AI 管理', icon: 'cpu', to: '/apps/ai-admin', section: 'management', dock: 'bottom' },
-  { id: 'admin', name: '系统管理', icon: 'sliders', to: '/apps/admin', section: 'management', dock: 'bottom' },
+  { id: 'crm', name: '客户', icon: 'contact', to: '/apps/crm', section: 'business' },
+  { id: 'finance', name: '财务', icon: 'landmark', to: '/apps/finance', section: 'business' },
+  { id: 'people', name: '人事', icon: 'id-card', to: '/apps/people', section: 'business' },
+  { id: 'inventory', name: '库存', icon: 'warehouse', to: '/apps/inventory', section: 'business' },
+  { id: 'kb', name: '知识库', icon: 'book-open', to: '/apps/kb', section: 'resources' },
+  { id: 'datatable', name: '数据表', icon: 'table', to: '/apps/datatable', section: 'resources' },
+  { id: 'dashboard', name: '看板', icon: 'bar-chart', to: '/apps/dashboard', section: 'insight' },
+  { id: 'agent', name: 'AI 管理', icon: 'bot', to: '/apps/ai-admin', section: 'management', dock: 'bottom' },
+  { id: 'admin', name: '系统管理', icon: 'settings', to: '/apps/admin', section: 'management', dock: 'bottom' },
 ]
 
 export const APP_PLACEHOLDER_CONTENT: Record<string, { title: string; summary: string; planned: string[] }> = {

@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import { api } from '../api/client'
 import Icon from './Icon.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import FilePreviewDialog from './FilePreviewDialog.vue'
 import { useChatStore, type ChatMessage, type ChatUser } from '../stores/chat'
 import { useSessionStore } from '../stores/session'
 import { copyText, type ContextMenuItem } from '../utils/contextMenu'
+import { setOperationStatus } from '../stores/status'
 import {
   dateSeparator,
   formatBytes,
@@ -21,6 +23,14 @@ const session = useSessionStore()
 const meId = computed(() => chat.meId || session.actor?.user_id || '')
 
 const search = ref('')
+const searchInputRef = ref<HTMLInputElement | null>(null)
+type SearchScope = 'all' | 'current'
+interface MessageSearchResult { id: string; conversation_id: string; conversation_name: string; conversation_type: string; sender_name: string; content_type: string; content: string; created_at: string | null }
+const searchScope = ref<SearchScope>('all'), messageResults = ref<MessageSearchResult[]>([]), searchingMessages = ref(false)
+const highlightedId = ref('')
+let searchTimer: number | undefined, highlightTimer: number | undefined, searchSequence = 0
+const density = ref<'compact' | 'comfortable'>(localStorage.getItem('workspace.chat.density') === 'comfortable' ? 'comfortable' : 'compact')
+const atBottom = ref(true), unreadBelow = ref(0)
 const filter = ref<'all' | 'direct' | 'group' | 'unread'>('all')
 const infoOpen = ref(false), confirmHide = ref(false), hiding = ref(false)
 const composer = ref('')
@@ -70,9 +80,94 @@ const filteredConversations = computed(() => {
   else if (filter.value === 'group') list = list.filter((c) => c.type === 'group')
   else if (filter.value === 'unread') list = list.filter((c) => c.unread > 0)
   const q = search.value.trim().toLowerCase()
-  if (q) list = list.filter((c) => `${c.name} ${c.last_message_preview}`.toLowerCase().includes(q))
+  list = list.filter((c) => !q || `${c.name} ${c.last_message_preview} ${c.last_message_sender || ''}`.toLowerCase().includes(q))
   return list
 })
+
+const searchPlaceholder = computed(() => searchScope.value === 'current' ? '搜索当前聊天内容…' : '搜索会话或聊天记录…')
+watch([search, searchScope, () => chat.activeId], () => {
+  if (searchTimer) window.clearTimeout(searchTimer)
+  ++searchSequence
+  messageResults.value = []
+  const keyword = search.value.trim()
+  if (!keyword || (searchScope.value === 'current' && !chat.activeId)) return
+  searchTimer = window.setTimeout(() => void runMessageSearch(), 250)
+})
+
+function snippetParts(content: string): Array<{ text: string; mark: boolean }> {
+  const keyword = search.value.trim()
+  if (!keyword) return [{ text: content, mark: false }]
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return content.split(new RegExp(`(${escaped})`, 'gi')).filter(Boolean).map(part => ({ text: part, mark: part.toLowerCase() === keyword.toLowerCase() }))
+}
+async function runMessageSearch(): Promise<void> {
+  const keyword = search.value.trim()
+  const sequence = ++searchSequence
+  if (!keyword) return
+  searchingMessages.value = true
+  try {
+    const params = new URLSearchParams({ q: keyword, limit: '50' })
+    if (searchScope.value === 'current' && chat.activeId) params.set('conv_id', chat.activeId)
+    const result = await api<{ items: MessageSearchResult[] }>(`/chat/search?${params.toString()}`)
+    if (sequence === searchSequence) messageResults.value = result.items
+  } catch (exc) {
+    if (sequence === searchSequence) showError(exc)
+  } finally {
+    if (sequence === searchSequence) searchingMessages.value = false
+  }
+}
+function clearSearch(): void {
+  search.value = ''; searchScope.value = 'all'; messageResults.value = []; searchInputRef.value?.focus()
+}
+function setSearchScope(scope: SearchScope): void { if (scope === 'all' || chat.activeId) searchScope.value = scope }
+function focusCurrentChatSearch(): void {
+  searchScope.value = chat.activeId ? 'current' : 'all'
+  void nextTick(() => searchInputRef.value?.focus())
+}
+function isGrouped(index: number): boolean {
+  const current = chat.messages[index], previous = chat.messages[index - 1]
+  if (!previous || current.content_type === 'system' || previous.content_type === 'system' || current.deleted || previous.deleted) return false
+  if (!current.sender_id || current.sender_id !== previous.sender_id || !sameDay(current.created_at, previous.created_at)) return false
+  return Math.abs(new Date(current.created_at || 0).getTime() - new Date(previous.created_at || 0).getTime()) <= 300_000
+}
+function toggleDensity(): void {
+  density.value = density.value === 'compact' ? 'comfortable' : 'compact'
+  localStorage.setItem('workspace.chat.density', density.value)
+}
+async function togglePin(conversation: any): Promise<void> {
+  try {
+    const pinned = await chat.togglePin(conversation)
+    setOperationStatus(pinned ? `已置顶会话「${conversation.name}」（仅本人）` : `已取消置顶「${conversation.name}」`, 'success')
+  } catch (err) { showError(err) }
+}
+function onMessagesScroll(): void {
+  const el = messagesRef.value
+  if (!el) return
+  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  atBottom.value = nearBottom
+  if (nearBottom) unreadBelow.value = 0
+}
+async function loadOlderWithAnchor(): Promise<void> {
+  const el = messagesRef.value
+  const oldHeight = el?.scrollHeight || 0, oldTop = el?.scrollTop || 0
+  await chat.loadOlder()
+  await nextTick()
+  if (el) { el.scrollTop = oldTop + el.scrollHeight - oldHeight; onMessagesScroll() }
+}
+async function jumpToLatest(): Promise<void> {
+  if (chat.hasMoreAfter) await chat.jumpLatest()
+  await scrollToBottom()
+}
+async function openMessageResult(item: MessageSearchResult): Promise<void> {
+  if (chat.activeId !== item.conversation_id) await openConv(item.conversation_id)
+  const found = await chat.loadAround(item.id)
+  if (!found) { showError(new Error('未能定位这条历史消息，请稍后重试')); return }
+  await nextTick()
+  highlightedId.value = item.id
+  scrollToMessage(item.id)
+  if (highlightTimer) window.clearTimeout(highlightTimer)
+  highlightTimer = window.setTimeout(() => { highlightedId.value = '' }, 3500)
+}
 
 const otherMembers = computed<ChatUser[]>(() =>
   (chat.active?.members || []).filter((m) => !m.is_self && m.id !== meId.value),
@@ -144,6 +239,8 @@ function readLabel(msg: ChatMessage): string {
 async function scrollToBottom(): Promise<void> {
   await nextTick()
   if (messagesRef.value) messagesRef.value.scrollTop = messagesRef.value.scrollHeight
+  atBottom.value = true
+  unreadBelow.value = 0
 }
 
 async function openConv(id: string): Promise<void> {
@@ -151,6 +248,8 @@ async function openConv(id: string): Promise<void> {
   editingId.value = ''
   emojiOpen.value = false
   mentionQuery.value = null
+  atBottom.value = true
+  unreadBelow.value = 0
   await chat.openConversation(id)
   infoOpen.value = false
   groupNameDraft.value = chat.active?.name || ''
@@ -160,7 +259,10 @@ async function openConv(id: string): Promise<void> {
 watch(
   () => chat.messages.length,
   (now, before) => {
-    if (now > before && now - before <= 3) void scrollToBottom()
+    if (now <= before) return
+    const newest = chat.messages.at(-1)
+    if (atBottom.value || newest?.sender_id === meId.value) void scrollToBottom()
+    else unreadBelow.value += Math.min(now - before, 99)
   },
 )
 
@@ -189,6 +291,7 @@ function onKeydown(event: KeyboardEvent): void {
     event.preventDefault()
     void send()
   } else if (event.key === 'Escape') {
+    if (search.value) clearSearch()
     mentionQuery.value = null
     emojiOpen.value = false
   }
@@ -426,6 +529,7 @@ function messageMenu(msg: ChatMessage): ContextMenuItem[] {
 function conversationMenu(conv: any): ContextMenuItem[] {
   return [
     { id: 'open', label: '打开会话', icon: 'inbox', action: () => openConv(conv.id) },
+    { id: 'pin', label: conv.is_pinned ? '取消置顶会话' : '置顶会话（仅本人）', icon: 'bookmark', action: () => togglePin(conv) },
     { id: 'info', label: '会话信息', icon: 'panel-right', action: () => { openConv(conv.id); infoOpen.value = true } },
     { id: 'copy', label: '复制会话名称', icon: 'copy', action: () => copyText(conv.name) },
   ]
@@ -450,60 +554,59 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   if (errorTimer) window.clearTimeout(errorTimer)
+  if (searchTimer) window.clearTimeout(searchTimer)
+  if (highlightTimer) window.clearTimeout(highlightTimer)
+  ++searchSequence
 })
 </script>
 
 <template>
-  <div class="chat-shell" :class="{ 'drag-active': dragActive }" @dragover.prevent="dragActive = true" @dragleave.prevent="dragActive = false" @drop.prevent="onDrop">
+  <div class="chat-shell" :class="{ 'drag-active': dragActive, 'chat-compact': density === 'compact' }" @dragover.prevent="dragActive = true" @dragleave.prevent="dragActive = false" @drop.prevent="onDrop">
     <div v-if="dragActive" class="chat-drop-overlay">释放以发送多个附件</div>
     <!-- 会话列表 -->
     <aside class="conv-panel">
       <div class="conv-head">
         <div class="conv-search">
           <Icon name="search" :size="15" class="search-icon" />
-          <input v-model="search" placeholder="搜索会话" />
+          <input ref="searchInputRef" v-model="search" :placeholder="searchPlaceholder" data-testid="chat-content-search" @keydown.escape.stop.prevent="clearSearch" />
+          <button v-if="search" class="search-clear" title="清空搜索" @click="clearSearch"><Icon name="x" :size="12" /></button>
         </div>
         <button class="new-btn" title="发起聊天" @click="openNewChat">
           <Icon name="sparkles" :size="15" />
         </button>
       </div>
-      <div class="conv-filters">
-        <button
-          v-for="f in filters"
-          :key="f.id"
-          class="filter-chip"
-          :class="{ active: filter === f.id }"
-          @click="filter = f.id"
-        >
-          {{ f.label }}
-        </button>
+      <div v-if="!search.trim()" class="conv-filters">
+        <button v-for="f in filters" :key="f.id" class="filter-chip" :class="{ active: filter === f.id }" @click="filter = f.id">{{ f.label }}</button>
+        <button class="density-toggle" :title="density === 'compact' ? '切换为舒适密度' : '切换为紧凑密度'" data-testid="density-toggle" @click="toggleDensity">{{ density === 'compact' ? '紧凑' : '舒适' }}</button>
       </div>
       <div class="conv-list">
-        <div v-if="!filteredConversations.length" class="conv-empty">
-          {{ chat.conversations.length ? '没有匹配的会话' : '还没有会话，点击右上角发起聊天' }}
-        </div>
-        <button
-          v-for="conv in filteredConversations"
-          :key="conv.id"
-          class="conv-item"
-          :class="{ active: conv.id === chat.activeId }"
-          @click="openConv(conv.id)"
-          v-contextmenu="conversationMenu(conv)"
-        >
-          <span class="avatar" :class="[toneClass(conv.name), { group: conv.type === 'group' }]">
-            {{ conv.name.slice(0, 1) }}
-          </span>
-          <span class="conv-main">
-            <span class="conv-top">
-              <span class="conv-name">{{ conv.name }}</span>
-              <span class="conv-time">{{ formatListTime(conv.last_message_at) }}</span>
+        <template v-if="search.trim()">
+          <div class="search-scope-bar"><span>搜索范围</span><button :class="{ active: searchScope === 'all' }" @click="setSearchScope('all')">全部聊天</button><button :class="{ active: searchScope === 'current' }" :disabled="!chat.activeId" @click="setSearchScope('current')">当前会话</button></div>
+          <template v-if="searchScope === 'all'">
+            <div class="result-section-title">会话 <span>{{ filteredConversations.length }}</span></div>
+            <button v-for="conv in filteredConversations" :key="conv.id" class="conv-item" :class="{ active: conv.id === chat.activeId }" @click="openConv(conv.id); clearSearch()" v-contextmenu="conversationMenu(conv)">
+              <span class="avatar" :class="[toneClass(conv.name), { group: conv.type === 'group' }]">{{ conv.name.slice(0, 1) }}</span>
+              <span class="conv-main"><span class="conv-top"><span class="conv-name">{{ conv.name }}</span><span class="conv-time">{{ formatListTime(conv.last_message_at) }}</span></span><span class="conv-bottom"><span class="conv-preview">{{ conv.last_message_preview || '暂无消息' }}</span></span></span>
+            </button>
+          </template>
+          <div class="result-section-title"><span>聊天记录 <span v-if="searchingMessages" class="searching-dot">搜索中…</span></span><span>{{ messageResults.length }}</span></div>
+          <button v-for="item in messageResults" :key="item.id" class="message-result" :data-result-id="item.id" @click="openMessageResult(item)">
+            <span class="message-result-head"><b>{{ item.conversation_name }}</b><time>{{ formatListTime(item.created_at) }}</time></span>
+            <span class="message-result-text"><template v-for="(part, index) in snippetParts(item.content)" :key="index"><mark v-if="part.mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
+            <small>{{ item.sender_name }}<template v-if="item.content_type === 'file'"> · 文件</template><template v-else-if="item.content_type === 'image'"> · 图片</template></small>
+          </button>
+          <div v-if="!searchingMessages && !messageResults.length && (searchScope === 'current' || !filteredConversations.length)" class="conv-empty">没有找到匹配的{{ searchScope === 'current' ? '当前会话' : '会话或聊天' }}记录</div>
+        </template>
+        <template v-else>
+          <div v-if="!filteredConversations.length" class="conv-empty">{{ chat.conversations.length ? '没有匹配的会话' : '还没有会话，点击右上角发起聊天' }}</div>
+          <button v-for="conv in filteredConversations" :key="conv.id" class="conv-item" :class="{ active: conv.id === chat.activeId }" @click="openConv(conv.id)" v-contextmenu="conversationMenu(conv)">
+            <span class="avatar" :class="[toneClass(conv.name), { group: conv.type === 'group' }]">{{ conv.name.slice(0, 1) }}</span>
+            <span class="conv-main">
+              <span class="conv-top"><span class="conv-name">{{ conv.name }}<Icon v-if="conv.is_pinned" name="bookmark" :size="11" class="pin-icon" /></span><span class="conv-time">{{ formatListTime(conv.last_message_at) }}</span></span>
+              <span class="conv-bottom"><span class="conv-preview"><template v-if="conv.type === 'group' && conv.last_message_sender">{{ conv.last_message_sender }}：<template v-if="conv.last_message_preview">{{ conv.last_message_preview }}</template></template><template v-else>{{ conv.last_message_preview || '暂无消息' }}</template></span><span v-if="conv.unread" class="unread-badge">{{ conv.unread > 99 ? '99+' : conv.unread }}</span></span>
             </span>
-            <span class="conv-bottom">
-              <span class="conv-preview">{{ conv.last_message_preview || '暂无消息' }}</span>
-              <span v-if="conv.unread" class="unread-badge">{{ conv.unread > 99 ? '99+' : conv.unread }}</span>
-            </span>
-          </span>
-        </button>
+          </button>
+        </template>
       </div>
     </aside>
 
@@ -534,15 +637,16 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="thread-actions">
+            <button class="icon-btn" :class="{ active: searchScope === 'current' && Boolean(search.trim()) }" title="搜索聊天内容" data-testid="thread-search" @click="focusCurrentChatSearch"><Icon name="search" :size="17" /></button>
             <button class="icon-btn" :class="{ active: infoOpen }" title="会话信息" @click="infoOpen = !infoOpen">
               <Icon name="panel-right" :size="17" />
             </button>
           </div>
         </header>
 
-        <div ref="messagesRef" class="messages">
+        <div ref="messagesRef" class="messages" @scroll.passive="onMessagesScroll">
           <div v-if="chat.hasMore" class="load-more">
-            <button class="btn btn-sm" :disabled="chat.loadingMessages" @click="chat.loadOlder()">
+            <button class="btn btn-sm" :disabled="chat.loadingMessages" @click="loadOlderWithAnchor">
               {{ chat.loadingMessages ? '加载中…' : '加载更早的消息' }}
             </button>
           </div>
@@ -553,14 +657,15 @@ onBeforeUnmount(() => {
               <span>{{ dateSeparator(msg.created_at) }}</span>
             </div>
             <div v-if="msg.content_type === 'system'" class="sys-msg">{{ msg.content }}</div>
-            <div v-else class="msg-row" :class="{ mine: msg.sender_id === meId }" :data-msg-id="msg.id" v-contextmenu="messageMenu(msg)">
+            <div v-else class="msg-row" :class="{ mine: msg.sender_id === meId, grouped: isGrouped(index), 'search-highlight': highlightedId === msg.id }" :data-msg-id="msg.id" v-contextmenu="messageMenu(msg)">
               <span
-                v-if="msg.sender_id !== meId"
+                v-if="msg.sender_id !== meId && !isGrouped(index)"
                 class="msg-avatar"
                 :class="toneClass(msg.sender_name)"
               >{{ msg.sender_initials }}</span>
+              <span v-else-if="msg.sender_id !== meId" class="msg-avatar-spacer" />
               <div class="msg-col">
-                <div class="msg-meta">
+                <div v-if="!isGrouped(index)" class="msg-meta">
                   <span v-if="msg.sender_id !== meId" class="msg-sender">{{ msg.sender_name }}</span>
                   <span class="msg-time">{{ formatTime(msg.created_at) }}</span>
                 </div>
@@ -609,6 +714,7 @@ onBeforeUnmount(() => {
                     <div v-else class="msg-bubble" v-html="renderMsg(msg)" />
                   </template>
                   <div class="msg-foot">
+                    <span v-if="isGrouped(index)" class="grouped-time">{{ formatTime(msg.created_at) }}</span>
                     <span v-if="msg.edited_at && !msg.deleted" class="edited">已编辑</span>
                     <span v-if="msg.sender_id === meId && !msg.deleted" class="read-status">{{ readLabel(msg) }}</span>
                   </div>
@@ -635,6 +741,8 @@ onBeforeUnmount(() => {
             </div>
           </template>
         </div>
+
+        <button v-if="chat.hasMoreAfter || unreadBelow > 0" class="jump-latest-btn" data-testid="jump-latest" @click="jumpToLatest"><Icon name="arrow-down" :size="13" />{{ chat.hasMoreAfter ? '回到最新' : `有 ${unreadBelow} 条新消息` }}</button>
 
         <div class="composer">
           <div v-if="replyTarget" class="reply-bar">
@@ -699,6 +807,7 @@ onBeforeUnmount(() => {
           <div class="info-sub">
             {{ chat.active.type === 'group' ? `群聊 · ${chat.active.member_count} 人` : '单聊' }}
           </div>
+          <button class="btn btn-sm info-pin-btn" data-testid="info-pin" @click="togglePin(chat.active)"><Icon name="bookmark" :size="13" />{{ chat.active.is_pinned ? '取消置顶' : '置顶会话' }}</button>
         </div>
 
         <template v-if="chat.active.type === 'group'">
@@ -2058,6 +2167,55 @@ onBeforeUnmount(() => {
     opacity: 0;
   }
 }
+
+/* -------- productivity & compact density -------- */
+.thread { position: relative; }
+.search-clear { display: grid; flex: none; width: 20px; height: 20px; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--text-tertiary); }
+.search-clear:hover { background: var(--bg-muted); color: var(--text-primary); }
+.density-toggle { height: 24px; margin-left: auto; padding: 0 7px; border: 1px solid transparent; border-radius: var(--radius-full); background: transparent; color: var(--text-tertiary); font-size: 10px; }
+.density-toggle:hover { background: var(--bg-hover); color: var(--accent); }
+.search-scope-bar { display: flex; align-items: center; gap: 4px; padding: 3px 5px 9px; border-bottom: 1px solid var(--border-subtle); color: var(--text-tertiary); font-size: 10px; }
+.search-scope-bar > span { margin-right: auto; }
+.search-scope-bar button { padding: 4px 7px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); font-size: 10px; }
+.search-scope-bar button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.search-scope-bar button:disabled { opacity: .4; }
+.result-section-title { display: flex; justify-content: space-between; padding: 10px 7px 5px; color: var(--text-tertiary); font-size: 10px; font-weight: 600; }
+.searching-dot { margin-left: 6px; color: var(--accent); font-weight: 400; }
+.message-result { display: flex; flex-direction: column; gap: 5px; width: 100%; margin-bottom: 3px; padding: 9px 10px; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; text-align: left; }
+.message-result:hover { border-color: var(--border); background: var(--bg-subtle); }
+.message-result-head { display: flex; justify-content: space-between; gap: 8px; }
+.message-result-head b { min-width: 0; overflow: hidden; color: var(--text-primary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.message-result-head time { flex: none; color: var(--text-tertiary); font-size: 10px; }
+.message-result-text { color: var(--text-secondary); font-size: 11px; line-height: 1.55; word-break: break-word; }
+.message-result mark { padding: 0 2px; border-radius: 2px; background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+.message-result small { color: var(--text-tertiary); font-size: 9px; }
+.pin-icon { margin-left: 5px; vertical-align: -1px; color: var(--accent); }
+.msg-avatar-spacer { width: 30px; flex: none; }
+.msg-col { position: relative; }
+.msg-row.grouped { margin-bottom: 1px; margin-top: -2px; }
+.msg-row.grouped .msg-foot { min-height: 0; margin-top: 0; }
+.msg-row.grouped .msg-actions { height: 0; margin-top: 0; overflow: visible; }
+.grouped-time { position: absolute; right: calc(100% + 7px); bottom: 5px; color: var(--text-tertiary); font-size: 9px; opacity: 0; pointer-events: none; white-space: nowrap; transition: opacity .12s; }
+.msg-row.mine .grouped-time { right: auto; left: calc(100% + 7px); }
+.msg-row.grouped:hover .grouped-time { opacity: 1; }
+.search-highlight .msg-bubble,.search-highlight .file-card { box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-soft); transition: box-shadow .2s; }
+.jump-latest-btn { position: absolute; z-index: 12; right: 24px; bottom: 136px; display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 11px; border: 1px solid var(--border); border-radius: var(--radius-full); background: var(--bg-surface); color: var(--accent); font-size: 11px; box-shadow: var(--shadow-md); }
+.info-pin-btn { margin-top: 10px; }
+
+.chat-compact .conv-head { padding: 8px 10px 6px; }
+.chat-compact .conv-filters { gap: 3px; padding: 0 10px 6px; }
+.chat-compact .conv-list { padding: 4px; }
+.chat-compact .conv-item { gap: 8px; margin-bottom: 1px; padding: 6px 9px; }
+.chat-compact .conv-item .avatar { width: 32px; height: 32px; font-size: var(--text-sm); }
+.chat-compact .conv-main { gap: 1px; }
+.chat-compact .conv-preview { font-size: 11px; }
+.chat-compact .thread-head { height: 48px; }
+.chat-compact .messages { gap: 2px; padding: 10px 16px 6px; }
+.chat-compact .msg-row { margin-bottom: 3px; }
+.chat-compact .msg-row.grouped { margin-top: -3px; margin-bottom: 1px; }
+.chat-compact .msg-bubble { padding: 7px 10px; line-height: 1.55; }
+.chat-compact .composer { padding: 8px 12px; }
+.chat-compact .composer-box textarea { min-height: 30px; }
 
 @media (max-width: 1100px) {
   .conv-panel {

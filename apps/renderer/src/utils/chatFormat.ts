@@ -60,12 +60,22 @@ export function formatTime(iso: string | null): string {
 
 export function formatListTime(iso: string | null): string {
   if (!iso) return ''
-  const key = dateKey(iso)
+  const date = parseServerDate(iso)
+  const diff = Date.now() - date.getTime()
+  if (diff >= 0 && diff < 60_000) return '刚刚'
+  const key = dateKey(date)
   const now = new Date()
   if (key === dateKey(now)) return formatTime(iso)
   if (key === dateKey(new Date(now.getTime() - 86400000))) return '昨天'
-  const d = new Intl.DateTimeFormat('zh-CN', { timeZone: getTimeZone(), month: 'numeric', day: 'numeric', year: 'numeric' }).format(new Date(parseServerDate(iso)))
-  return d
+  const dayStart = (value: string) => Date.parse(`${value}T00:00:00Z`)
+  const dayDiff = Math.round((dayStart(dateKey(now)) - dayStart(key)) / 86_400_000)
+  if (dayDiff >= 2 && dayDiff < 7) {
+    return new Intl.DateTimeFormat('zh-CN', { timeZone: getTimeZone(), weekday: 'long' }).format(date)
+  }
+  if (key.slice(0, 4) === dateKey(now).slice(0, 4)) {
+    return new Intl.DateTimeFormat('zh-CN', { timeZone: getTimeZone(), month: 'numeric', day: 'numeric' }).format(date)
+  }
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: getTimeZone(), year: 'numeric', month: 'numeric', day: 'numeric' }).format(date)
 }
 
 export function dateSeparator(iso: string | null): string {

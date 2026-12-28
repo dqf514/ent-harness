@@ -24,6 +24,16 @@ from app.modules.iam.models import User
 from app.modules.iam.service import build_actor
 from app.modules.ai.models import AIModel, AIProvider
 
+def _on_background_task_done(task: asyncio.Task, message_id: str) -> None:
+    _tasks.pop(message_id, None)
+    if task.cancelled():
+        logger.error("AI 后台任务在启动或执行中被取消（assistant=%s）", message_id)
+        return
+    exception = task.exception()
+    if exception is not None:
+        logger.error("AI 后台任务异常退出（assistant=%s）: %s", message_id, exception)
+
+
 GOAL_HINTS = {
     "management": "经营分析：优先使用 reports_management_brief、reports_executive 获取真实经营数据。",
     "sales": "销售研究：优先使用 sales_summary、sales_list_contracts、sales_list_invoices 分析合同、开票和收款。",
@@ -292,7 +302,7 @@ async def start_turn(db: AsyncSession, actor: Actor, conversation_id: str, paylo
     await db.commit()
     task = asyncio.create_task(_execute_turn(conversation.id, user_message.id, assistant.id, actor.user_id))
     _tasks[assistant.id] = task
-    task.add_done_callback(lambda _task: _tasks.pop(assistant.id, None))
+    task.add_done_callback(lambda completed: _on_background_task_done(completed, assistant.id))
     return {"conversation_id": conversation.id, "assistant_message_id": assistant.id, "status": "running"}
 
 
@@ -546,6 +556,19 @@ async def _execute_turn(conversation_id: str, user_message_id: str, assistant_id
                 if conversation is not None:
                     conversation.updated_at = utcnow()
                 await db.commit()
+        finally:
+            try:
+                unfinished = await db.get(AgentMessage, assistant_id)
+                if unfinished is not None and unfinished.status == "running":
+                    unfinished.status = "failed"
+                    unfinished.error = "后台任务提前结束，本次生成未完成，请重试"
+                    if not unfinished.content:
+                        unfinished.content = unfinished.error
+                    unfinished.elapsed_seconds = int(time.monotonic() - started)
+                    await db.commit()
+                    logger.error("后台任务结束时消息仍为 running，已收束为失败（assistant=%s）", assistant_id)
+            except Exception:  # noqa: BLE001 — 会话自身异常由上层重试/重启恢复处理
+                logger.exception("收束未完成的后台消息状态失败（assistant=%s）", assistant_id)
 
 
 async def set_feedback(db: AsyncSession, actor: Actor, message_id: str, rating: int) -> dict:

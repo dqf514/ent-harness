@@ -22,6 +22,7 @@ from app.modules.chat.schemas import (
     MembersAdd,
     MessageCreate,
     MessageUpdate,
+    PinUpdate,
 )
 from app.modules.iam.deps import get_actor
 from app.modules.iam.service import build_actor
@@ -135,6 +136,17 @@ async def hide_conversation(
     return await service.hide_conversation(db, actor, conv_id)
 
 
+@router.put("/conversations/{conv_id}/pin")
+async def pin_conversation(
+    conv_id: str,
+    payload: PinUpdate,
+    actor: Actor = Depends(get_actor),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    _require_chat(actor)
+    return await service.set_pinned(db, actor, conv_id, payload.pinned)
+
+
 @router.get("/conversations/{conv_id}/messages")
 async def list_messages(
     conv_id: str,
@@ -145,6 +157,17 @@ async def list_messages(
 ) -> dict:
     _require_chat(actor)
     return await service.list_messages(db, actor, conv_id, before=before, limit=limit)
+
+
+@router.get("/conversations/{conv_id}/messages/around/{message_id}")
+async def messages_around(
+    conv_id: str,
+    message_id: str,
+    actor: Actor = Depends(get_actor),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    _require_chat(actor)
+    return await service.messages_around(db, actor, conv_id, message_id)
 
 
 @router.post("/conversations/{conv_id}/messages")
@@ -201,13 +224,14 @@ async def recall_message(
 
 @router.get("/search")
 async def search_messages(
-    q: str = Query(min_length=1),
+    q: str = Query(min_length=1, max_length=200),
+    conv_id: str = Query(default=""),
     limit: int = Query(default=30, ge=1, le=100),
     actor: Actor = Depends(get_actor),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     _require_chat(actor)
-    return await service.search_messages(db, actor, q, limit=limit)
+    return await service.search_messages(db, actor, q, limit=limit, conv_id=conv_id)
 
 
 @router.post("/upload")

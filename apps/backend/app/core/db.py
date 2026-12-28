@@ -84,6 +84,7 @@ async def init_db() -> None:
             ("inv_materials", "is_active", "BOOLEAN DEFAULT TRUE"),
             ("inv_partners", "is_active", "BOOLEAN DEFAULT TRUE"),
             ("chat_members", "hidden_at", "DATETIME"),
+            ("chat_members", "pinned_at", "DATETIME"),
             ("ai_models", "supports_vision", "BOOLEAN DEFAULT FALSE"),
             ("agent_conversations", "grants", "JSON DEFAULT '[]'"),
             ("agent_approvals", "conversation_id", "VARCHAR(36)"),

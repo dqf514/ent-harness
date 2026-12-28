@@ -60,6 +60,8 @@ export interface Conversation {
   unread: number
   last_message_at: string | null
   last_message_preview: string
+  last_message_sender?: string
+  is_pinned?: boolean
   last_read_at: string | null
   members?: ChatUser[]
   created_at: string | null
@@ -71,6 +73,7 @@ interface ChatState {
   active: Conversation | null
   messages: ChatMessage[]
   hasMore: boolean
+  hasMoreAfter: boolean
   loadingMessages: boolean
   directory: ChatUser[]
   typing: Record<string, { name: string; at: number }>
@@ -88,6 +91,7 @@ export const useChatStore = defineStore('chat', {
     active: null,
     messages: [],
     hasMore: false,
+    hasMoreAfter: false,
     loadingMessages: false,
     directory: [],
     typing: {},
@@ -135,6 +139,7 @@ export const useChatStore = defineStore('chat', {
         const query = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''
         const res = await api<{ items: Conversation[] }>(`/chat/conversations${query}`)
         this.conversations = res.items
+        this.sortConversations()
       } catch {
         /* 静默：页面会展示空态 */
       }
@@ -143,6 +148,7 @@ export const useChatStore = defineStore('chat', {
       this.activeId = id
       this.messages = []
       this.hasMore = false
+      this.hasMoreAfter = false
       this.loadingMessages = true
       try {
         const [detail, history] = await Promise.all([
@@ -174,6 +180,43 @@ export const useChatStore = defineStore('chat', {
       } finally {
         this.loadingMessages = false
       }
+    },
+    async loadAround(messageId: string): Promise<boolean> {
+      if (!this.activeId || this.loadingMessages) return false
+      const conversationId = this.activeId
+      this.loadingMessages = true
+      try {
+        const context = await api<{ items: ChatMessage[]; has_more_before: boolean; has_more_after: boolean }>(`/chat/conversations/${conversationId}/messages/around/${messageId}`)
+        if (this.activeId !== conversationId) return false
+        this.messages = context.items
+        this.hasMore = context.has_more_before
+        this.hasMoreAfter = context.has_more_after
+        this.recomputeReadCounts()
+        return context.items.some(item => item.id === messageId)
+      } catch {
+        return false
+      } finally {
+        this.loadingMessages = false
+      }
+    },
+    async jumpLatest(): Promise<void> {
+      if (this.activeId) await this.openConversation(this.activeId)
+    },
+    async togglePin(conversation: Conversation): Promise<boolean> {
+      const current = this.conversations.find(item => item.id === conversation.id) || conversation
+      const result = await api<{ is_pinned: boolean }>(`/chat/conversations/${current.id}/pin`, { method: 'PUT', body: JSON.stringify({ pinned: !current.is_pinned }) })
+      current.is_pinned = result.is_pinned
+      if (this.active?.id === conversation.id) this.active.is_pinned = result.is_pinned
+      this.sortConversations()
+      return result.is_pinned
+    },
+    sortConversations(): void {
+      this.conversations.sort((a, b) => {
+        const pinned = Number(Boolean(b.is_pinned)) - Number(Boolean(a.is_pinned))
+        if (pinned) return pinned
+        const time = (value: string | null) => value ? new Date(value).getTime() || 0 : 0
+        return time(b.last_message_at || b.created_at) - time(a.last_message_at || a.created_at)
+      })
     },
     async markRead(): Promise<void> {
       if (!this.activeId) return
@@ -219,16 +262,13 @@ export const useChatStore = defineStore('chat', {
       if (conv) {
         conv.last_message_at = msg.created_at
         conv.last_message_preview = previewOf(msg)
+        conv.last_message_sender = msg.sender_name
       }
       this.bumpConversation(cid)
       return msg
     },
-    bumpConversation(id: string): void {
-      const idx = this.conversations.findIndex((c) => c.id === id)
-      if (idx > 0) {
-        const [conv] = this.conversations.splice(idx, 1)
-        this.conversations.unshift(conv)
-      }
+    bumpConversation(_id: string): void {
+      this.sortConversations()
     },
     upsertMessage(msg: ChatMessage): void {
       const idx = this.messages.findIndex((m) => m.id === msg.id)
@@ -264,6 +304,7 @@ export const useChatStore = defineStore('chat', {
       if (msg) {
         msg.deleted = true
         msg.content = ''
+        await this.loadConversations()
       }
     },
     async editMessage(id: string, content: string): Promise<void> {
@@ -272,6 +313,7 @@ export const useChatStore = defineStore('chat', {
         body: JSON.stringify({ content }),
       })
       this.upsertMessage(updated)
+      await this.loadConversations()
     },
     async uploadFile(file: File): Promise<ChatAttachment> {
       const form = new FormData()
@@ -420,6 +462,7 @@ export const useChatStore = defineStore('chat', {
         if (conv) {
           conv.last_message_at = msg.created_at
           conv.last_message_preview = previewOf(msg)
+        conv.last_message_sender = msg.sender_name
           if (convId !== this.activeId && msg.sender_id !== this.meId) {
             conv.unread = (conv.unread || 0) + 1
           }
@@ -449,9 +492,7 @@ export const useChatStore = defineStore('chat', {
           }
         }
         const conv = this.conversations.find((c) => c.id === convId)
-        if (conv && patch.deleted) {
-          conv.last_message_preview = '[消息已撤回]'
-        }
+        if (conv) void this.loadConversations()
       } else if (type === 'chat.typing') {
         const convId = String(event.conversation_id || '')
         if (convId === this.activeId) {

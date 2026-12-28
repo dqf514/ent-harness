@@ -32,3 +32,7 @@ class MessageCreate(BaseModel):
 
 class MessageUpdate(BaseModel):
     content: str = Field(min_length=1)
+
+
+class PinUpdate(BaseModel):
+    pinned: bool
